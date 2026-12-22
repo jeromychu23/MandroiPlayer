@@ -30,23 +30,39 @@ cargo test --locked --offline
 # 2. 建置原生 MandroiPlayer.app、單一 MandroiPlayer.dmg 與本機版本追溯清單（輸出於 dist/）
 ./scripts/build_dmg.sh
 
-# 3. 驗證 DMG 結構、Applications 捷徑、Info.plist 版本／commit 追溯、內附 MIT 授權檔、codesign 與極簡 Finder PATH 探測
-python3 scripts/verify_dmg_bundle.py --dmg dist/MandroiPlayer.dmg --require-license
+# 3. 執行驗證器自檢（含 12 項獨立負例與正例測試，涵蓋 manifest 竄改、掛載來源、截短授權、零前置執行與缺件畫面逾時）
+python3 scripts/verify_dmg_bundle.py --test
 
-# 4. 驗證 Cargo metadata 之 SPDX 授權欄位
+# 4. 嚴格兩階段驗證 DMG（hdiutil verify、掛載來源、codesign、完整 LICENSE 比對、manifest/Info.plist/執行檔 SHA-256 與 commit 核對，全通過後才執行極簡 Finder PATH 探測與缺件 GUI --screenshot 檢查）
+python3 scripts/verify_dmg_bundle.py \
+  --dmg dist/MandroiPlayer.dmg \
+  --manifest dist/build-manifest.json \
+  --expected-commit "$(git rev-parse HEAD)" \
+  --require-license \
+  --check-missing-runtime-gui
+
+# 5. 驗證 Cargo metadata 之 SPDX 授權欄位
 cargo metadata --no-deps --format-version 1
 
-# 4. （選用）直接以掛載或建置後之執行檔在極簡 PATH 下執行隔離裝置冷開機與 Play 就緒驗證
+# 6. （選用）直接以掛載或建置後之執行檔在極簡 PATH 下執行隔離裝置冷開機與 Play 就緒驗證
 env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
   dist/MandroiPlayer.app/Contents/MacOS/MandroiPlayer \
   --bootstrap-play --data-dir /tmp/mandroiplayer-smoke --shutdown-after
 ```
 
-## 4. 授權與第三方邊界
+## 4. 原型功能與舊版 Orbit 入口對照
+
+| 舊版 Orbit 原型入口 | MandroiPlayer 替代入口與安全改進 |
+| --- | --- |
+| 啟動前手動顯示 Android Studio / SDK Tools 三步驟引導 | 改由 `src/runtime.rs` 於 Finder 極簡 `PATH` 下自動探測並輸出結構化缺件診斷（`MISSING_RUNTIME_ROOT`、`MISSING_EMULATOR`、`MISSING_ADB`、`MISSING_PLAY_IMAGE`）與建議處置。 |
+| 手動輸入名稱並呼叫 `sdkmanager` / `avdmanager` 建立 Pixel 7 AVD | 改由 `src/instance.rs` 於首次點選「啟動並開啟 Google Play」時自動在專屬隔離目錄建立橫向無外框 Google Play AVD（不需 `cmdline-tools`，並固定綁定系統映像不隨 SDK 更新偷換）。 |
+| 自訂解析度、直向／橫向、還原顯示、安裝 APK、返回／主畫面／最近使用、切換全螢幕 | 保留於「進階操作與診斷」折疊區，且**全數操作強制經四維受管實例身分核對**（絕不控制私人 `~/.android/avd` 或其他模擬器／實體機）。 |
+
+## 5. 授權與第三方邊界
 
 - **自有原始碼授權**：本專案自有原始碼採 **MIT License**，完整授權條文見根目錄 [LICENSE](LICENSE)（打包產出之 `MandroiPlayer.app/Contents/Resources/LICENSE` 亦隨附此自有授權文字）。
 - **第三方元件授權邊界**：**MIT 僅適用於 MandroiPlayer 自有原始碼**，**絕不適用亦不涵蓋**任何第三方依賴或外部元件——包括 Rust crates 依賴、Android SDK / Emulator / ADB、Android 系統映像、Google Play 商店（`com.android.vending`）與 Google Play 服務（`com.google.android.gms` / GMS）。上述第三方元件各自受其原有授權與服務條款拘束，並須保留其必要授權聲明。
 
-## 5. 相關文件
+## 6. 相關文件
 
 - [docs/dmg-play-bootstrap-prototype.md](docs/dmg-play-bootstrap-prototype.md)：架構設計、本機開發依賴清單、全新 Mac 公開合法 Runtime 路徑評估與阻塞紀錄。

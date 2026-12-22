@@ -14,10 +14,11 @@
    - 依序探測：(a) `MandroiPlayer.app/Contents/Resources/runtime`（預留給未來合法內建 runtime）、(b) `MANDROIPLAYER_SDK_ROOT` / `ANDROID_HOME` / `ANDROID_SDK_ROOT`、(c) 標準 `$HOME/Library/Android/sdk` 與 `$HOME/Android/Sdk`。
    - 若命中本機開發 SDK，介面與 CLI 均明確標示為「**本機開發環境（僅供本機驗證，非零依賴公開分發）**」。
 3. **受管隔離裝置與安全目標辨識（`src/instance.rs`、`src/lifecycle.rs`）**：
-   - 專屬隔離資料目錄（預設 `~/Library/Application Support/MandroiPlayer/avd`，可透過 `MANDROIPLAYER_HOME` 或 `--data-dir` 覆寫），程式碼層強制拒絕指向 `~/.android` 或 `~/.android/avd`。
-   - 專屬 AVD 命名強制以 `mandroiplayer-isolated-` 開頭，並使用受管連接埠區間（`5620–5698` 偶數埠）與實例鎖檔（`runtime.lock`）。
-   - 所有 `adb` 查詢、Play 啟動與關閉動作前，一律先執行 `adb devices -l` + `adb -s <serial> emu avd name` 精確核對，若回報 AVD 名稱與受管實例不符立即拒絕操作，絕不影響其他既有模擬器或實體裝置。
-   - 支援首次建立橫向無外框 Google Play AVD（無須外部 `avdmanager`）、沿用既有 userdata 重開、異常殘留 stale lock 清理復原，以及只針對受管實例的安全關機（不終止共用 ADB server）。
+   - 專屬隔離資料目錄（預設 `~/Library/Application Support/MandroiPlayer/avd`，可透過 `MANDROIPLAYER_HOME` 或 `--data-dir` 覆寫），程式碼層強制拒絕指向 `~/.android` 或 `~/.android/avd`，且對所有受管寫入與清鎖路徑檢查防符號連結逃逸（`SYMLINK_ESCAPE_REJECTED`）。
+   - 啟動、關機與復原透過跨行程原子互斥鎖（`.op.lock`）防止 GUI/CLI 併發重疊啟動；鎖檔損毀或 ADB 逾時絕不誤判為實例已死。
+   - 每次具副作用操作前強制執行**四維身分核對**：`instance_uid`、受管 canonical 資料目錄／AVD 路徑、OS 行程 `PID + lstart + 命令列`、以及 ADB `serial + emu avd name + emu avd path`；任一不符立即拒絕操作，停止未確認退出時保留鎖檔。
+   - 支援首次建立橫向無外框 Google Play AVD（無須 `avdmanager`）並固定綁定所選系統映像（不因 SDK 新增新版映像而自動替換）；重連既有執行中 VM 時允許遊戲／商店／Launcher 在前景並保留運行狀態，CLI 失敗不順手關閉既有 VM；進階操作恢復自訂尺寸、直向／橫向、還原顯示、安裝 APK、導航鍵與全螢幕切換（僅限驗明身分之受管裝置）。
+   - 原 Orbit 原型之手動 SDK 引導與 `create_play_avd` 建機入口已由自動結構化缺件診斷與首次隔離自動建機流程取代（詳見 `README.md` 對照表）。
 4. **真實分階段就緒探測與 Google Play 開啟流程（`src/lifecycle.rs`、`src/main.rs`）**：
    - 依序實測驗證：(1) ADB 上線與安全目標身分核對 → (2) `sys.boot_completed=1` 且套件服務回應 → (3) Launcher 主畫面（HOME）焦點就緒 → (4) `com.android.vending`（Play 商店）與 `com.google.android.gms`（Play 服務）皆已安裝且啟用 → (5) 喚起 Google Play 商店並核驗商店／登入頁進入前景。
    - 流程嚴格不存取或輸入帳號密碼，不代使用者同意任何條款。
