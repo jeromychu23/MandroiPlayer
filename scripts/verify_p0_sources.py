@@ -3,16 +3,17 @@
 
 Scope & disclaimer:
   This script verifies only:
-    1. Structured package registry & candidate detail rows in docs/p0-component-license-audit.md
-       (binding package_id, filename, version, byte size, hash, license_id, and source URL).
-    2. Public-repo privacy hygiene (blocking local user paths, private filenames, and emulator
+    1. Structured §3 package registry & §4 candidate detail rows in docs/p0-component-license-audit.md
+       using exact per-column parsing and equality checks (rejecting missing/duplicate rows and
+       any single-field tampering of version, byte size, hash, license ID, or download/manifest URLs).
+    2. Closed-loop verification of every required official source (requiring document citation,
+       valid HTTP response from an approved official host, and exact manifest/hash/policy text match).
+    3. Public-repo privacy hygiene (blocking local user paths, private filenames, and emulator
        serials including those adjacent to CJK characters).
-    3. Live official Google SDK XML manifests, Genymotion macOS download card binding, reachable
-       reference URLs (excluding large binary archives and explicitly noted 403 hosts), and
-       presence of cited verbatim policy sentences.
 
-  It does NOT download large binary archives and does NOT constitute legal counsel or automated
-  license proof; legal interpretation and license exceptions require manual review.
+  It does NOT download large binary archives, does NOT fetch unapproved arbitrary hosts, and does
+  NOT constitute legal counsel or automated license proof; legal interpretation and license
+  exceptions require manual review.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import socket
 import sys
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -50,9 +52,30 @@ RESTRICTED_AUTOMATION_URLS: frozenset[str] = frozenset(
     }
 )
 
+ALLOWED_FETCH_HOSTS: frozenset[str] = frozenset(
+    {
+        "dl.google.com",
+        "developer.android.com",
+        "www.android.com",
+        "source.android.com",
+        "android.googlesource.com",
+        "github.com",
+        "www.qemu.org",
+        "developer.apple.com",
+        "www.bluestacks.com",
+        "support.bluestacks.com",
+        "www.genymotion.com",
+        "docs.genymotion.com",
+        "www.mumuplayer.com",
+        "play.google.com",
+        "support.google.com",
+        "www.bignox.com",
+    }
+)
+
 
 class FetchError(RuntimeError):
-    """Structured error for HTTP, URL, or timeout failures."""
+    """Structured error for HTTP, URL, host-policy, or timeout failures."""
 
     def __init__(self, url: str, reason: str) -> None:
         self.url = url
@@ -70,7 +93,8 @@ class ExpectedPackage:
     hash_value: str
     license_id: str
     source_url: str
-    manifest_revision: str | None = None  # Expected revision string parsed from XML (None for non-XML)
+    direct_download_url: str
+    manifest_revision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +110,14 @@ class DocumentedPackage:
     source_url: str
 
 
+@dataclass(frozen=True)
+class RequiredSource:
+    source_id: str
+    label: str
+    url: str
+    kind: str  # "xml" or "html"
+
+
 EXPECTED_PACKAGES: tuple[ExpectedPackage, ...] = (
     ExpectedPackage(
         package_id="emulator",
@@ -96,6 +128,7 @@ EXPECTED_PACKAGES: tuple[ExpectedPackage, ...] = (
         hash_value="3ec739595d44092e835f006d806dd380bc8d6dd7",
         license_id="android-sdk-license",
         source_url="https://dl.google.com/android/repository/repository2-3.xml",
+        direct_download_url="https://dl.google.com/android/repository/emulator-darwin_aarch64-16970787.zip",
         manifest_revision="37.3.10",
     ),
     ExpectedPackage(
@@ -107,6 +140,7 @@ EXPECTED_PACKAGES: tuple[ExpectedPackage, ...] = (
         hash_value="d48920e2650321710b4d15d3acd9e277d59cd55b",
         license_id="android-sdk-license",
         source_url="https://dl.google.com/android/repository/repository2-3.xml",
+        direct_download_url="https://dl.google.com/android/repository/platform-tools_r37.0.3-darwin.zip",
         manifest_revision="37.0.3",
     ),
     ExpectedPackage(
@@ -118,6 +152,7 @@ EXPECTED_PACKAGES: tuple[ExpectedPackage, ...] = (
         hash_value="5b48dd166df0f8c1fd468a2420f1b763df069a9c",
         license_id="android-sdk-license",
         source_url="https://dl.google.com/android/repository/repository2-3.xml",
+        direct_download_url="https://dl.google.com/android/repository/commandlinetools-mac_arm64-17093898_latest.zip",
         manifest_revision="24.0",
     ),
     ExpectedPackage(
@@ -129,6 +164,7 @@ EXPECTED_PACKAGES: tuple[ExpectedPackage, ...] = (
         hash_value="b01416bc0bca12a85295dad179f9b8a1cae3d1e6",
         license_id="android-sdk-arm-dbt-license",
         source_url="https://dl.google.com/android/repository/sys-img/google_apis_playstore/sys-img2-3.xml",
+        direct_download_url="https://dl.google.com/android/repository/sys-img/google_apis_playstore/arm64-v8a-35_r09.zip",
         manifest_revision="9",
     ),
     ExpectedPackage(
@@ -140,6 +176,7 @@ EXPECTED_PACKAGES: tuple[ExpectedPackage, ...] = (
         hash_value="ac251e27178d78cffb0b7ee577d79643491a89a6",
         license_id="android-sdk-arm-dbt-license",
         source_url="https://dl.google.com/android/repository/sys-img/google_apis_playstore/sys-img2-3.xml",
+        direct_download_url="https://dl.google.com/android/repository/sys-img/google_apis_playstore/arm64-v8a-37.0_r08.zip",
         manifest_revision="8",
     ),
     ExpectedPackage(
@@ -151,6 +188,7 @@ EXPECTED_PACKAGES: tuple[ExpectedPackage, ...] = (
         hash_value="b8a193f175c25f0bd2041380a23999ca66c182b5",
         license_id="android-sdk-arm-dbt-license",
         source_url="https://dl.google.com/android/repository/sys-img/google_apis_playstore/sys-img2-3.xml",
+        direct_download_url="https://dl.google.com/android/repository/sys-img/google_apis_playstore/arm64-v8a-37.2_r08.zip",
         manifest_revision="8",
     ),
     ExpectedPackage(
@@ -162,6 +200,7 @@ EXPECTED_PACKAGES: tuple[ExpectedPackage, ...] = (
         hash_value="2026a06409db630b56711afdbffb457c1dbaed49",
         license_id="android-sdk-license",
         source_url="https://dl.google.com/android/repository/sys-img/android/sys-img2-3.xml",
+        direct_download_url="https://dl.google.com/android/repository/sys-img/android/arm64-v8a-35_r02.zip",
         manifest_revision="2",
     ),
     ExpectedPackage(
@@ -173,7 +212,95 @@ EXPECTED_PACKAGES: tuple[ExpectedPackage, ...] = (
         hash_value="994c24a56cd66dfd78e142a16f26cabf600c30efe831fd7f1415d78c9977cd42",
         license_id="genymotion-terms",
         source_url="https://www.genymotion.com/product-desktop/download/",
+        direct_download_url="https://dl.genymotion.com/releases/genymotion-3.12.0/genymotion-3.12.0.dmg",
         manifest_revision=None,
+    ),
+)
+
+REQUIRED_LIVE_SOURCES: tuple[RequiredSource, ...] = (
+    RequiredSource(
+        source_id="google-sdk-repo-xml",
+        label="Google Android SDK repository2-3.xml",
+        url="https://dl.google.com/android/repository/repository2-3.xml",
+        kind="xml",
+    ),
+    RequiredSource(
+        source_id="google-play-sysimg-xml",
+        label="Google Play ARM64 sys-img2-3.xml",
+        url="https://dl.google.com/android/repository/sys-img/google_apis_playstore/sys-img2-3.xml",
+        kind="xml",
+    ),
+    RequiredSource(
+        source_id="google-aosp-sysimg-xml",
+        label="Google AOSP default sys-img2-3.xml",
+        url="https://dl.google.com/android/repository/sys-img/android/sys-img2-3.xml",
+        kind="xml",
+    ),
+    RequiredSource(
+        source_id="android-gms-ie",
+        label="Android GMS (en_ie)",
+        url="https://www.android.com/intl/en_ie/gms/",
+        kind="html",
+    ),
+    RequiredSource(
+        source_id="android-gms-global",
+        label="Android GMS",
+        url="https://www.android.com/gms/",
+        kind="html",
+    ),
+    RequiredSource(
+        source_id="bluestacks-air-faq",
+        label="BlueStacks Air Official FAQ (/mac)",
+        url="https://www.bluestacks.com/mac",
+        kind="html",
+    ),
+    RequiredSource(
+        source_id="bluestacks-terms",
+        label="BlueStacks Terms of Use",
+        url="https://www.bluestacks.com/terms-and-privacy.html",
+        kind="html",
+    ),
+    RequiredSource(
+        source_id="bluestacks-desktop-mac",
+        label="BlueStacks Desktop on Mac Support",
+        url="https://support.bluestacks.com/hc/en-us/articles/50334359047949-BlueStacks-Desktop-on-Mac",
+        kind="html",
+    ),
+    RequiredSource(
+        source_id="genymotion-download",
+        label="Genymotion Desktop Download & Personal Use Page",
+        url="https://www.genymotion.com/product-desktop/download/",
+        kind="html",
+    ),
+    RequiredSource(
+        source_id="genymotion-quickstart",
+        label="Genymotion Quickstart (Sign-in)",
+        url="https://docs.genymotion.com/quickstart/desktop_install/",
+        kind="html",
+    ),
+    RequiredSource(
+        source_id="genymotion-license-guide",
+        label="Genymotion License Guide (15-day license-key re-check)",
+        url="https://docs.genymotion.com/usage/desktop/license_registration/",
+        kind="html",
+    ),
+    RequiredSource(
+        source_id="genymotion-opengapps",
+        label="Genymotion OpenGApps IP Exclusion Doc",
+        url="https://docs.genymotion.com/features/opengapps/",
+        kind="html",
+    ),
+    RequiredSource(
+        source_id="mumu-terms",
+        label="MuMuPlayer Terms of Use (§3.2 & Addendum B §2.2)",
+        url="https://www.mumuplayer.com/terms-of-use.html",
+        kind="html",
+    ),
+    RequiredSource(
+        source_id="mumu-mac-trial",
+        label="MuMuPlayer Mac Free Trial & Membership Guide",
+        url="https://www.mumuplayer.com/help/mac/free-trial-and-membership.html",
+        kind="html",
     ),
 )
 
@@ -185,7 +312,6 @@ FORBIDDEN_PRIVACY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "Private workspace artifact",
         re.compile(r"(?<![A-Za-z0-9_])(?:craft|feed|usage|mechanics)\.json(?![A-Za-z0-9_])|MECHANICS\.md", re.I),
     ),
-    # Match emulator-<port> even when directly adjacent to CJK characters or punctuation.
     ("Local emulator serial", re.compile(r"(?<![A-Za-z0-9_-])emulator-\d{4,5}(?![A-Za-z0-9_-])")),
 )
 
@@ -195,6 +321,7 @@ REQUIRED_AUDIT_MARKERS: tuple[str, ...] = (
     "已證實",
     "明確不符",
     "缺證",
+    "不適用",
     "開源元件層",
     "專有 SDK 與 GMS 層",
     "須人工／法務核對清單",
@@ -211,6 +338,10 @@ REQUIRED_AUDIT_MARKERS: tuple[str, ...] = (
     "E2：Google Play Games on PC",
     "E3：NoxPlayer",
     "E4：LDPlayer",
+    "平台不符（僅支援 Windows）",
+    "限授權金鑰情境",
+    "gmtool full commands",
+    "附錄 B（Addendum B）§2.2",
     "原型階段實測參考",
     "現行官方 XML 清單",
     "DEFAULT_IMAGE",
@@ -220,6 +351,7 @@ REQUIRED_AUDIT_MARKERS: tuple[str, ...] = (
 
 URL_RE = re.compile(r"https?://[^\s<>\"'`\])）】]+")
 HASH_FIELD_RE = re.compile(r"^(SHA-1|SHA-256):\s*([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+BACKTICK_RE = re.compile(r"`([^`]+)`")
 
 
 def strip_ns(tag: str) -> str:
@@ -237,7 +369,16 @@ def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def assert_approved_fetch_url(url: str) -> None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https":
+        raise FetchError(url, f"Unapproved URL scheme {parsed.scheme!r}; only https is permitted")
+    if parsed.hostname not in ALLOWED_FETCH_HOSTS:
+        raise FetchError(url, f"Unapproved host {parsed.hostname!r}; refusing to fetch unreviewed URL")
+
+
 def fetch_text(url: str, timeout: int = 20) -> tuple[int, str, str]:
+    assert_approved_fetch_url(url)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -292,6 +433,34 @@ def split_md_row(line: str) -> list[str]:
     return [cell.strip() for cell in trimmed.split("|")]
 
 
+def is_md_separator_row(cells: list[str]) -> bool:
+    return bool(cells) and all(set(c.replace(":", "").replace("-", "").strip()) == set() for c in cells)
+
+
+def parse_markdown_tables(section_text: str) -> list[tuple[list[str], list[dict[str, str]]]]:
+    """Parse every markdown pipe table in a section into (headers, list_of_col_dicts)."""
+    tables: list[tuple[list[str], list[dict[str, str]]]] = []
+    lines = section_text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx].strip()
+        if line.startswith("|") and idx + 1 < len(lines) and lines[idx + 1].strip().startswith("|"):
+            header_cells = split_md_row(line)
+            sep_cells = split_md_row(lines[idx + 1].strip())
+            if len(header_cells) == len(sep_cells) and is_md_separator_row(sep_cells):
+                rows: list[dict[str, str]] = []
+                idx += 2
+                while idx < len(lines) and lines[idx].strip().startswith("|"):
+                    row_cells = split_md_row(lines[idx].strip())
+                    if len(row_cells) == len(header_cells):
+                        rows.append(dict(zip(header_cells, row_cells)))
+                    idx += 1
+                tables.append((header_cells, rows))
+                continue
+        idx += 1
+    return tables
+
+
 def parse_package_registry_table(content: str) -> tuple[list[DocumentedPackage], list[str]]:
     errors: list[str] = []
     packages: list[DocumentedPackage] = []
@@ -304,31 +473,24 @@ def parse_package_registry_table(content: str) -> tuple[list[DocumentedPackage],
     next_sec = re.search(r"^##\s+\d+\.", rest, flags=re.M)
     section_body = rest[: next_sec.start()] if next_sec else rest
 
-    in_table = False
-    for raw_line in section_body.splitlines():
-        line = raw_line.strip()
-        if not line.startswith("|"):
-            if in_table:
-                break
-            continue
-        cells = split_md_row(line)
-        if not in_table:
-            if len(cells) >= 7 and cells[0] == "封包代號" and cells[1] == "檔名":
-                in_table = True
-            continue
-        if all(set(c.replace(":", "").replace("-", "").strip()) == set() for c in cells):
-            continue
-        if len(cells) != 7:
-            errors.append(f"Structured registry row has {len(cells)} columns, expected 7: {line}")
-            continue
+    tables = parse_markdown_tables(section_body)
+    registry_rows: list[dict[str, str]] = []
+    for headers, rows in tables:
+        if headers == ["封包代號", "檔名", "版本", "大小（bytes）", "雜湊", "授權 ID", "官方來源連結"]:
+            registry_rows = rows
+            break
 
-        pkg_id = strip_ticks(cells[0])
-        filename = strip_ticks(cells[1])
-        version = strip_ticks(cells[2])
-        size_raw = strip_ticks(cells[3])
-        hash_raw = strip_ticks(cells[4])
-        license_id = strip_ticks(cells[5])
-        source_cell = cells[6]
+    if not registry_rows:
+        return packages, ["No package rows parsed from structured package registry table"]
+
+    for row in registry_rows:
+        pkg_id = strip_ticks(row["封包代號"])
+        filename = strip_ticks(row["檔名"])
+        version = strip_ticks(row["版本"])
+        size_raw = strip_ticks(row["大小（bytes）"])
+        hash_raw = strip_ticks(row["雜湊"])
+        license_id = strip_ticks(row["授權 ID"])
+        source_cell = row["官方來源連結"]
 
         size_bytes: int | None
         if size_raw == "缺證":
@@ -348,12 +510,14 @@ def parse_package_registry_table(content: str) -> tuple[list[DocumentedPackage],
         else:
             hash_algo, hash_value = hash_match.group(1), hash_match.group(2).lower()
 
-        url_match = URL_RE.search(source_cell)
-        if not url_match or not url_match.group(0).startswith("https://"):
-            errors.append(f"Package '{pkg_id}' ({filename}) field 'source_url' missing valid https:// link: {source_cell!r}")
+        urls = extract_all_urls(source_cell)
+        if len(urls) != 1 or not urls[0].startswith("https://"):
+            errors.append(
+                f"Package '{pkg_id}' ({filename}) field 'source_url' must contain exactly one https:// URL: {source_cell!r}"
+            )
             source_url = ""
         else:
-            source_url = url_match.group(0)
+            source_url = urls[0]
 
         packages.append(
             DocumentedPackage(
@@ -369,9 +533,6 @@ def parse_package_registry_table(content: str) -> tuple[list[DocumentedPackage],
             )
         )
 
-    if not packages:
-        errors.append("No package rows parsed from structured package registry table")
-
     return packages, errors
 
 
@@ -383,17 +544,17 @@ def validate_documented_packages_against_expected(
     by_id: dict[str, DocumentedPackage] = {}
     for pkg in documented:
         if pkg.package_id in by_id:
-            errors.append(f"Duplicate package_id in registry table: {pkg.package_id}")
+            errors.append(f"Duplicate package_id in §3 registry table: {pkg.package_id}")
         by_id[pkg.package_id] = pkg
 
     expected_ids = {e.package_id for e in expected}
     for extra_id in sorted(set(by_id) - expected_ids):
-        errors.append(f"Unexpected package_id in registry table: {extra_id}")
+        errors.append(f"Unexpected package_id in §3 registry table: {extra_id}")
 
     for exp in expected:
         doc = by_id.get(exp.package_id)
         if doc is None:
-            errors.append(f"Missing package '{exp.package_id}' ({exp.filename}) in structured registry table")
+            errors.append(f"Missing package '{exp.package_id}' ({exp.filename}) in §3 registry table")
             continue
         if doc.filename != exp.filename:
             errors.append(
@@ -428,11 +589,48 @@ def validate_documented_packages_against_expected(
     return errors
 
 
+def _extract_detail_version(version_cell: str) -> str | None:
+    """Extract the exact declared current version token from a §4 version cell."""
+    manifest_match = re.search(r"現行清單(?:[^`]{0,12})：`([^`]+)`", version_cell)
+    if manifest_match:
+        return manifest_match.group(1).strip()
+    leading_match = re.match(r"^\s*`([^`]+)`", version_cell)
+    if leading_match:
+        return leading_match.group(1).strip()
+    return None
+
+
+def _extract_detail_hash_and_size(hash_cell: str) -> tuple[str | None, str | None, str | None, int | None]:
+    """Extract exact (algo, hex_digest, object_filename, size_bytes) from a §4 hash cell."""
+    hash_match = re.search(r"`(SHA-1|SHA-256):\s*([0-9a-fA-F]{40}|[0-9a-fA-F]{64})`", hash_cell)
+    algo = hash_match.group(1) if hash_match else None
+    digest = hash_match.group(2).lower() if hash_match else None
+
+    obj_match = re.search(r"對象：`([^`]+)`", hash_cell)
+    obj_name = obj_match.group(1).strip() if obj_match else None
+
+    size_match = re.search(r"`([0-9,]+)`\s*bytes\b", hash_cell)
+    size_bytes = int(size_match.group(1).replace(",", "")) if size_match else None
+
+    return algo, digest, obj_name, size_bytes
+
+
+def _extract_license_tokens(license_cell: str) -> list[str]:
+    """Extract all backtick-quoted license identifier tokens from a §4 license cell."""
+    tokens: list[str] = []
+    for tok in BACKTICK_RE.findall(license_cell):
+        cleaned = tok.strip()
+        if "license" in cleaned.lower():
+            tokens.append(cleaned)
+    return tokens
+
+
 def validate_candidate_detail_tables(
     content: str,
     documented: list[DocumentedPackage],
+    expected: tuple[ExpectedPackage, ...] = EXPECTED_PACKAGES,
 ) -> list[str]:
-    """Ensure detailed Section 4 candidate rows agree row-by-row with Section 3 registry."""
+    """Strictly parse §4 detail tables column-by-column and enforce exact equality against §3."""
     errors: list[str] = []
     sec4_match = re.search(r"^##\s+4\.\s+候選方案逐元件授權查核表.*$", content, flags=re.M)
     if not sec4_match:
@@ -441,40 +639,125 @@ def validate_candidate_detail_tables(
     rest = content[sec4_match.end() :]
     next_sec = re.search(r"^##\s+5\.", rest, flags=re.M)
     sec4_body = rest[: next_sec.start()] if next_sec else rest
-    table_rows = [line.strip() for line in sec4_body.splitlines() if line.strip().startswith("|")]
+
+    tables = parse_markdown_tables(sec4_body)
+    expected_by_id = {e.package_id: e for e in expected}
+
+    # Collect all detail rows across Section 4 that have a hash column
+    detail_rows: list[dict[str, str]] = []
+    for headers, rows in tables:
+        if "官方雜湊（Hash）與對應對象" in headers and "供應者與官方來源 URL" in headers:
+            detail_rows.extend(rows)
 
     for pkg in documented:
-        matching_rows = [row for row in table_rows if pkg.filename in row]
-        if not matching_rows:
+        exp = expected_by_id.get(pkg.package_id)
+        # Match rows by exact object filename token in the hash cell (`對象：\`<filename>\``)
+        matched_rows: list[dict[str, str]] = []
+        for row in detail_rows:
+            _, _, obj_name, _ = _extract_detail_hash_and_size(row["官方雜湊（Hash）與對應對象"])
+            if obj_name == pkg.filename:
+                matched_rows.append(row)
+
+        if len(matched_rows) == 0:
             errors.append(
-                f"Detail table row missing for package '{pkg.package_id}' ({pkg.filename}) in Section 4"
+                f"Detail table (§4) missing row for package '{pkg.package_id}' ({pkg.filename})"
             )
             continue
-        row = matching_rows[0]
-        if pkg.hash_value not in row.lower():
+        if len(matched_rows) > 1:
             errors.append(
-                f"Detail row for package '{pkg.package_id}' ({pkg.filename}) field 'hash' mismatch: "
-                f"expected {pkg.hash_value} in same row"
+                f"Detail table (§4) has duplicate rows ({len(matched_rows)}) for package '{pkg.package_id}' ({pkg.filename})"
             )
-        if pkg.size_bytes is not None:
-            formatted_size = f"{pkg.size_bytes:,}"
-            if formatted_size not in row and str(pkg.size_bytes) not in row:
-                errors.append(
-                    f"Detail row for package '{pkg.package_id}' ({pkg.filename}) field 'size_bytes' mismatch: "
-                    f"expected {formatted_size} in same row"
-                )
-        if pkg.license_id != "genymotion-terms" and pkg.license_id not in row:
+            continue
+
+        row = matched_rows[0]
+
+        # 1. Version column exact match
+        version_cell = row.get("版本／來源對照") or row.get("版本") or ""
+        parsed_version = _extract_detail_version(version_cell)
+        if parsed_version != pkg.version:
             errors.append(
-                f"Detail row for package '{pkg.package_id}' ({pkg.filename}) field 'license_id' mismatch: "
-                f"expected {pkg.license_id} in same row"
-            )
-        if pkg.source_url not in row:
-            errors.append(
-                f"Detail row for package '{pkg.package_id}' ({pkg.filename}) field 'source_url' mismatch: "
-                f"expected {pkg.source_url} in same row"
+                f"Detail row (§4) for package '{pkg.package_id}' ({pkg.filename}) field 'version' mismatch: "
+                f"parsed {parsed_version!r}, expected {pkg.version!r}"
             )
 
+        # 2. Hash & Size exact match (no substring matching!)
+        algo, digest, obj_name, parsed_size = _extract_detail_hash_and_size(row["官方雜湊（Hash）與對應對象"])
+        if obj_name != pkg.filename:
+            errors.append(
+                f"Detail row (§4) for package '{pkg.package_id}' field 'filename' mismatch: "
+                f"parsed {obj_name!r}, expected {pkg.filename!r}"
+            )
+        if algo != pkg.hash_algo or digest != pkg.hash_value:
+            errors.append(
+                f"Detail row (§4) for package '{pkg.package_id}' ({pkg.filename}) field 'hash' mismatch: "
+                f"parsed '{algo}: {digest}', expected '{pkg.hash_algo}: {pkg.hash_value}'"
+            )
+        if pkg.size_bytes is not None:
+            if parsed_size != pkg.size_bytes:
+                errors.append(
+                    f"Detail row (§4) for package '{pkg.package_id}' ({pkg.filename}) field 'size_bytes' mismatch: "
+                    f"parsed {parsed_size!r}, expected {pkg.size_bytes!r}"
+                )
+        else:
+            if parsed_size is not None:
+                errors.append(
+                    f"Detail row (§4) for package '{pkg.package_id}' ({pkg.filename}) field 'size_bytes' mismatch: "
+                    f"unexpected size {parsed_size!r}, expected None"
+                )
+
+        # 3. License ID column exact token match
+        license_cell = row.get("適用條款、例外與官方連結", "")
+        if pkg.license_id == "genymotion-terms":
+            lic_urls = extract_all_urls(license_cell)
+            if "https://www.genymotion.com/legal-terms-and-conditions/" not in lic_urls:
+                errors.append(
+                    f"Detail row (§4) for package '{pkg.package_id}' ({pkg.filename}) field 'license_id' mismatch: "
+                    f"missing exact Genymotion Terms URL"
+                )
+        else:
+            lic_tokens = _extract_license_tokens(license_cell)
+            if not lic_tokens:
+                errors.append(
+                    f"Detail row (§4) for package '{pkg.package_id}' ({pkg.filename}) field 'license_id' missing backtick token"
+                )
+            elif lic_tokens[0] != pkg.license_id or any(t != pkg.license_id for t in lic_tokens):
+                errors.append(
+                    f"Detail row (§4) for package '{pkg.package_id}' ({pkg.filename}) field 'license_id' mismatch: "
+                    f"parsed tokens {lic_tokens!r}, expected exact [{pkg.license_id!r}]"
+                )
+
+        # 4. Source URL & Direct Download URL exact match
+        source_cell = row["供應者與官方來源 URL"]
+        source_urls = extract_all_urls(source_cell)
+        if pkg.source_url not in source_urls:
+            errors.append(
+                f"Detail row (§4) for package '{pkg.package_id}' ({pkg.filename}) field 'source_url' mismatch: "
+                f"exact URL {pkg.source_url!r} not in {source_urls!r}"
+            )
+        if exp is not None:
+            if exp.direct_download_url not in source_urls:
+                errors.append(
+                    f"Detail row (§4) for package '{pkg.package_id}' ({pkg.filename}) field 'direct_download_url' mismatch: "
+                    f"exact URL {exp.direct_download_url!r} not in {source_urls!r}"
+                )
+
     return errors
+
+
+def validate_required_source_citations(
+    content: str,
+    required_sources: tuple[RequiredSource, ...] = REQUIRED_LIVE_SOURCES,
+) -> tuple[set[str], list[str]]:
+    """Verify every required live source is actually cited in the audit document."""
+    all_urls = extract_all_urls(content)
+    cited_base_urls = {u.split("#", 1)[0] for u in all_urls}
+    errors: list[str] = []
+    for src in required_sources:
+        if src.url not in cited_base_urls:
+            errors.append(
+                f"Required source '{src.source_id}' ({src.label}) URL is NOT cited in audit document: {src.url}"
+            )
+    return cited_base_urls, errors
 
 
 def validate_privacy_hygiene(content: str) -> list[str]:
@@ -502,6 +785,8 @@ def validate_audit_markdown(content: str) -> tuple[list[DocumentedPackage], list
     errors.extend(parse_errs)
     errors.extend(validate_documented_packages_against_expected(documented))
     errors.extend(validate_candidate_detail_tables(content, documented))
+    _, cite_errs = validate_required_source_citations(content)
+    errors.extend(cite_errs)
     errors.extend(validate_privacy_hygiene(content))
 
     return documented, errors
@@ -668,62 +953,159 @@ def verify_genymotion_download_html(html: str, expected_filename: str, expected_
     return errors
 
 
-def verify_policy_page_clauses(html_cache: dict[str, str]) -> list[str]:
-    """Verify exact contextual policy sentences (not loose keyword hits)."""
+def verify_single_html_source(
+    source: RequiredSource,
+    html: str,
+    documented_packages: list[DocumentedPackage],
+) -> list[str]:
+    """Verify the exact cited policy/pricing/feature statements for one required HTML source."""
+    text = normalize_text(html).lower()
+    sid = source.source_id
+
+    if sid in ("android-gms-ie", "android-gms-global"):
+        if "gms is not part of aosp" not in text or "gms is only available through a licen" not in text:
+            return [f"Required source '{sid}' ({source.url}) missing exact AOSP/license requirement sentence"]
+        return []
+
+    if sid == "bluestacks-air-faq":
+        if "is bluestacks air free for mac users?" not in text or "yes, it's completely free" not in text:
+            return [f"Required source '{sid}' ({source.url}) missing exact BlueStacks Air free FAQ sentence"]
+        return []
+
+    if sid == "bluestacks-terms":
+        errs: list[str] = []
+        if "you won't use, copy, reproduce, modify, translate, publish, broadcast, transmit, distribute" not in text:
+            errs.append(f"Required source '{sid}' ({source.url}) missing exact copy/distribution prohibition context")
+        if "without the prior consent of the owner of that content" not in text:
+            errs.append(f"Required source '{sid}' ({source.url}) missing exact prior-consent exception context")
+        return errs
+
+    if sid == "bluestacks-desktop-mac":
+        if "adb (android debug bridge) is disabled by default" not in text:
+            return [f"Required source '{sid}' ({source.url}) missing exact ADB configuration statement"]
+        return []
+
+    if sid == "genymotion-download":
+        errs = []
+        geny_doc = next((p for p in documented_packages if p.package_id == "genymotion-desktop-macos"), None)
+        if geny_doc is None:
+            errs.append("Missing documented package 'genymotion-desktop-macos'")
+        else:
+            errs.extend(verify_genymotion_download_html(html, geny_doc.filename, geny_doc.hash_value))
+        if (
+            "the following features are not available in personal use mode" not in text
+            or "gmtool full commands" not in text
+        ):
+            errs.append(
+                f"Required source '{sid}' ({source.url}) missing exact Personal Use 'gmtool full commands' exclusion"
+            )
+        return errs
+
+    if sid == "genymotion-quickstart":
+        if "at first start, genymotion desktop will require you to log in" not in text:
+            return [f"Required source '{sid}' ({source.url}) missing exact first-start login requirement sentence"]
+        return []
+
+    if sid == "genymotion-license-guide":
+        if (
+            "check the validity of the license key" not in text
+            or "if you are off-line, you need to connect it to the internet after 15 days" not in text
+        ):
+            return [
+                f"Required source '{sid}' ({source.url}) missing exact license-key 15-day offline re-verification sentence"
+            ]
+        return []
+
+    if sid == "genymotion-opengapps":
+        if (
+            "for intellectual property reasons, google apps" not in text
+            or "google play services are not included in genymotion virtual devices by default" not in text
+        ):
+            return [f"Required source '{sid}' ({source.url}) missing exact IP exclusion sentence"]
+        return []
+
+    if sid == "mumu-terms":
+        errs = []
+        if "adapt, modify, translate, arrange, distribute, create derivative works, reverse engineer" not in text:
+            errs.append(f"Required source '{sid}' ({source.url}) missing exact §3.2 copy/distribution restriction")
+        if "a membership is required in order to use the mumuplayer mobile and mumuplayer for macos" not in text:
+            errs.append(f"Required source '{sid}' ({source.url}) missing exact Addendum B §2.2 macOS membership sentence")
+        return errs
+
+    if sid == "mumu-mac-trial":
+        if (
+            "7-day free trial" not in text
+            or "after the trial period ends, you will need to pay for membership to continue using the service" not in text
+        ):
+            return [f"Required source '{sid}' ({source.url}) missing exact 7-day trial then paid membership sentence"]
+        return []
+
+    return [f"Unhandled required HTML source validator: {sid}"]
+
+
+def verify_required_sources_closed_loop(
+    documented_base_urls: set[str],
+    xml_responses: dict[str, str],
+    html_responses: dict[str, str],
+    documented_packages: list[DocumentedPackage],
+    required_sources: tuple[RequiredSource, ...] = REQUIRED_LIVE_SOURCES,
+) -> tuple[list[str], list[str]]:
+    """Enforce closed-loop verification: citation + valid response + actual content check."""
+    verified_ids: list[str] = []
     errors: list[str] = []
 
-    for gms_url in ("https://www.android.com/intl/en_ie/gms/", "https://www.android.com/gms/"):
-        if gms_url in html_cache:
-            gms_text = normalize_text(html_cache[gms_url]).lower()
-            if "gms is not part of aosp" not in gms_text or "gms is only available through a licen" not in gms_text:
-                errors.append(f"Android GMS page ({gms_url}) missing exact AOSP/license requirement sentence")
+    present_xml_for_validation: dict[str, str] = {}
 
-    bs_url = "https://www.bluestacks.com/terms-and-privacy.html"
-    if bs_url in html_cache:
-        bs_text = normalize_text(html_cache[bs_url]).lower()
-        required_prohibition = (
-            "you won't use, copy, reproduce, modify, translate, publish, broadcast, transmit, distribute"
+    for src in required_sources:
+        # 1. Must be cited in audit markdown (even if response cache already contains it)
+        if src.url not in documented_base_urls:
+            errors.append(
+                f"Required source '{src.source_id}' ({src.label}) is NOT cited in audit document: {src.url}"
+            )
+            continue
+
+        # 2. Must have a valid non-empty HTTP response
+        if src.kind == "xml":
+            body = xml_responses.get(src.url, "")
+            if not body.strip():
+                errors.append(
+                    f"Required source '{src.source_id}' ({src.label}) is missing valid XML response: {src.url}"
+                )
+                continue
+            present_xml_for_validation[src.url] = body
+        elif src.kind == "html":
+            body = html_responses.get(src.url, "")
+            if not body.strip():
+                errors.append(
+                    f"Required source '{src.source_id}' ({src.label}) is missing valid HTML response: {src.url}"
+                )
+                continue
+            # 3. Actual content validation
+            src_errs = verify_single_html_source(src, body, documented_packages)
+            if src_errs:
+                errors.extend(src_errs)
+            else:
+                verified_ids.append(src.source_id)
+        else:
+            errors.append(f"Unknown required source kind for '{src.source_id}': {src.kind}")
+
+    # Validate XML manifests per-source so each XML source earns verified_id only if its entries & clauses pass
+    for src in required_sources:
+        if src.kind != "xml" or src.url not in present_xml_for_validation:
+            continue
+        pkgs_for_manifest = [p for p in documented_packages if p.source_url == src.url]
+        xml_errs = verify_sdk_manifest_entries({src.url: present_xml_for_validation[src.url]}, pkgs_for_manifest)
+        if xml_errs:
+            errors.extend(xml_errs)
+        else:
+            verified_ids.append(src.source_id)
+
+    if len(verified_ids) != len(required_sources) and not errors:
+        errors.append(
+            f"Incomplete required source verification: verified {len(verified_ids)}/{len(required_sources)}"
         )
-        required_exception = "without the prior consent of the owner of that content"
-        if required_prohibition not in bs_text:
-            errors.append("BlueStacks Terms missing exact copy/distribution prohibition context")
-        if required_exception not in bs_text:
-            errors.append("BlueStacks Terms missing expected prior-consent exception context")
 
-    bs_desktop_url = "https://support.bluestacks.com/hc/en-us/articles/50334359047949-BlueStacks-Desktop-on-Mac"
-    if bs_desktop_url in html_cache:
-        bs_desk_text = normalize_text(html_cache[bs_desktop_url]).lower()
-        if "adb (android debug bridge) is disabled by default" not in bs_desk_text:
-            errors.append("BlueStacks Desktop support page missing expected ADB configuration statement")
-
-    geny_install_url = "https://docs.genymotion.com/quickstart/desktop_install/"
-    if geny_install_url in html_cache:
-        geny_install_text = normalize_text(html_cache[geny_install_url]).lower()
-        if "at first start, genymotion desktop will require you to log in" not in geny_install_text:
-            errors.append("Genymotion Quickstart missing exact first-start login requirement sentence")
-
-    geny_lic_url = "https://docs.genymotion.com/usage/desktop/license_registration/"
-    if geny_lic_url in html_cache:
-        geny_lic_text = normalize_text(html_cache[geny_lic_url]).lower()
-        if "if you are off-line, you need to connect it to the internet after 15 days" not in geny_lic_text:
-            errors.append("Genymotion License Guide missing exact 15-day offline re-verification sentence")
-
-    geny_gapps_url = "https://docs.genymotion.com/features/opengapps/"
-    if geny_gapps_url in html_cache:
-        geny_gapps_text = normalize_text(html_cache[geny_gapps_url]).lower()
-        if (
-            "for intellectual property reasons, google apps" not in geny_gapps_text
-            or "google play services are not included in genymotion virtual devices by default" not in geny_gapps_text
-        ):
-            errors.append("Genymotion OpenGApps doc missing exact IP exclusion sentence")
-
-    mumu_terms_url = "https://www.mumuplayer.com/terms-of-use.html"
-    if mumu_terms_url in html_cache:
-        mumu_text = normalize_text(html_cache[mumu_terms_url]).lower()
-        if "adapt, modify, translate, arrange, distribute, create derivative works, reverse engineer" not in mumu_text:
-            errors.append("MuMuPlayer Terms missing exact distribution/modification restriction sentence")
-
-    return errors
+    return verified_ids, errors
 
 
 def run_offline_checks(audit_path: pathlib.Path) -> tuple[list[DocumentedPackage], dict[str, list[str]], list[str]]:
@@ -735,10 +1117,15 @@ def run_offline_checks(audit_path: pathlib.Path) -> tuple[list[DocumentedPackage
     return documented, url_scope, errors
 
 
-def run_live_checks(audit_path: pathlib.Path) -> tuple[dict[str, list[str]], list[str]]:
-    documented, url_scope, offline_errs = run_offline_checks(audit_path)
+def run_live_checks(audit_path: pathlib.Path) -> tuple[dict[str, list[str]], list[str], list[str]]:
+    if not audit_path.is_file():
+        return {}, [], [f"Audit document missing: {audit_path}"]
+    content = audit_path.read_text(encoding="utf-8")
+    documented, offline_errs = validate_audit_markdown(content)
+    all_urls = extract_all_urls(content)
+    url_scope = classify_document_urls(all_urls)
     if offline_errs:
-        return url_scope, [f"Pre-live offline check failed: {e}" for e in offline_errs]
+        return url_scope, [], [f"Pre-live offline check failed: {e}" for e in offline_errs]
 
     errors: list[str] = []
     xml_by_url: dict[str, str] = {}
@@ -755,9 +1142,6 @@ def run_live_checks(audit_path: pathlib.Path) -> tuple[dict[str, list[str]], lis
         else:
             xml_by_url[url] = body
 
-    errors.extend(verify_sdk_manifest_entries(xml_by_url, documented))
-
-    # Deduplicate fragment URLs when fetching HTML while preserving base URL keys
     base_html_urls: list[str] = []
     seen_base: set[str] = set()
     for url in url_scope["html_references"]:
@@ -777,40 +1161,104 @@ def run_live_checks(audit_path: pathlib.Path) -> tuple[dict[str, list[str]], lis
         else:
             html_cache[url] = body
 
-    geny_doc = next((p for p in documented if p.package_id == "genymotion-desktop-macos"), None)
-    if geny_doc is not None and geny_doc.source_url in html_cache:
-        errors.extend(
-            verify_genymotion_download_html(
-                html_cache[geny_doc.source_url],
-                geny_doc.filename,
-                geny_doc.hash_value,
-            )
-        )
+    documented_base_urls = {u.split("#", 1)[0] for u in all_urls}
+    verified_ids, closed_loop_errs = verify_required_sources_closed_loop(
+        documented_base_urls,
+        xml_by_url,
+        html_cache,
+        documented,
+    )
+    errors.extend(closed_loop_errs)
 
-    errors.extend(verify_policy_page_clauses(html_cache))
-    return url_scope, errors
+    return url_scope, verified_ids, errors
 
 
 class VerifyP0UnitTests(unittest.TestCase):
-    SAMPLE_XML = """<?xml version="1.0" encoding="UTF-8"?>
+    SAMPLE_REPO_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <sdk:repository xmlns:sdk="http://schemas.android.com/repository/android/common/02">
   <license id="android-sdk-license">
     3.1 Subject to the terms of the License Agreement, Google grants you a limited license solely to develop applications for compatible implementations of Android.
     3.4 You may not use the SDK for any purpose not expressly permitted by the License Agreement. Except to the extent required by applicable third party licenses, you may not copy (except for backup purposes), modify, adapt, redistribute.
     3.5 Use, reproduction and distribution of components of the SDK licensed under an open source software license are governed solely by that license.
   </license>
+  <remotePackage path="emulator">
+    <revision><major>37</major><minor>3</minor><micro>10</micro></revision>
+    <uses-license ref="android-sdk-license"/>
+    <archives><archive><complete>
+      <size>420629851</size>
+      <checksum type="sha1">3ec739595d44092e835f006d806dd380bc8d6dd7</checksum>
+      <url>emulator-darwin_aarch64-16970787.zip</url>
+    </complete></archive></archives>
+  </remotePackage>
   <remotePackage path="platform-tools">
     <revision><major>37</major><minor>0</minor><micro>3</micro></revision>
     <uses-license ref="android-sdk-license"/>
-    <archives>
-      <archive>
-        <complete>
-          <size>16597626</size>
-          <checksum type="sha1">d48920e2650321710b4d15d3acd9e277d59cd55b</checksum>
-          <url>platform-tools_r37.0.3-darwin.zip</url>
-        </complete>
-      </archive>
-    </archives>
+    <archives><archive><complete>
+      <size>16597626</size>
+      <checksum type="sha1">d48920e2650321710b4d15d3acd9e277d59cd55b</checksum>
+      <url>platform-tools_r37.0.3-darwin.zip</url>
+    </complete></archive></archives>
+  </remotePackage>
+  <remotePackage path="cmdline-tools;latest">
+    <revision><major>24</major><minor>0</minor></revision>
+    <uses-license ref="android-sdk-license"/>
+    <archives><archive><complete>
+      <size>148818148</size>
+      <checksum type="sha1">5b48dd166df0f8c1fd468a2420f1b763df069a9c</checksum>
+      <url>commandlinetools-mac_arm64-17093898_latest.zip</url>
+    </complete></archive></archives>
+  </remotePackage>
+</sdk:repository>
+"""
+
+    SAMPLE_PLAY_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<sdk:repository xmlns:sdk="http://schemas.android.com/repository/android/common/02">
+  <license id="android-sdk-arm-dbt-license">
+    3.1 Subject to the terms of the License Agreement.
+    3.4 You may not use the SDK for any purpose not expressly permitted.
+    4.7 This software enables the execution of intellectual property owned by Arm Limited for application development and debug only on x86 desktop, laptop.
+  </license>
+  <remotePackage path="system-images;android-35;google_apis_playstore;arm64-v8a">
+    <revision><major>9</major></revision>
+    <uses-license ref="android-sdk-arm-dbt-license"/>
+    <archives><archive><complete>
+      <size>1789211399</size>
+      <checksum type="sha1">b01416bc0bca12a85295dad179f9b8a1cae3d1e6</checksum>
+      <url>arm64-v8a-35_r09.zip</url>
+    </complete></archive></archives>
+  </remotePackage>
+  <remotePackage path="system-images;android-37.0;google_apis_playstore;arm64-v8a">
+    <revision><major>8</major></revision>
+    <uses-license ref="android-sdk-arm-dbt-license"/>
+    <archives><archive><complete>
+      <size>2166618231</size>
+      <checksum type="sha1">ac251e27178d78cffb0b7ee577d79643491a89a6</checksum>
+      <url>arm64-v8a-37.0_r08.zip</url>
+    </complete></archive></archives>
+  </remotePackage>
+  <remotePackage path="system-images;android-37.2;google_apis_playstore;arm64-v8a">
+    <revision><major>8</major></revision>
+    <uses-license ref="android-sdk-arm-dbt-license"/>
+    <archives><archive><complete>
+      <size>2326003186</size>
+      <checksum type="sha1">b8a193f175c25f0bd2041380a23999ca66c182b5</checksum>
+      <url>arm64-v8a-37.2_r08.zip</url>
+    </complete></archive></archives>
+  </remotePackage>
+</sdk:repository>
+"""
+
+    SAMPLE_AOSP_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<sdk:repository xmlns:sdk="http://schemas.android.com/repository/android/common/02">
+  <license id="android-sdk-license">3.1 Subject to the terms of the License Agreement.</license>
+  <remotePackage path="system-images;android-35;default;arm64-v8a">
+    <revision><major>2</major></revision>
+    <uses-license ref="android-sdk-license"/>
+    <archives><archive><complete>
+      <size>769099654</size>
+      <checksum type="sha1">2026a06409db630b56711afdbffb457c1dbaed49</checksum>
+      <url>arm64-v8a-35_r02.zip</url>
+    </complete></archive></archives>
   </remotePackage>
 </sdk:repository>
 """
@@ -831,10 +1279,56 @@ class VerifyP0UnitTests(unittest.TestCase):
   <p>macOS Tahoe (26), Sequoia (15)</p>
   <code>994c24a56cd66dfd78e142a16f26cabf600c30efe831fd7f1415d78c9977cd42</code>
 </div>
+<section>The following features are not available in personal use mode: gmtool full commands</section>
 """
 
     def _read_real_audit(self) -> str:
         return AUDIT_DOC.read_text(encoding="utf-8")
+
+    def _build_full_valid_replayed_responses(self) -> tuple[dict[str, str], dict[str, str]]:
+        xmls = {
+            "https://dl.google.com/android/repository/repository2-3.xml": self.SAMPLE_REPO_XML,
+            "https://dl.google.com/android/repository/sys-img/google_apis_playstore/sys-img2-3.xml": self.SAMPLE_PLAY_XML,
+            "https://dl.google.com/android/repository/sys-img/android/sys-img2-3.xml": self.SAMPLE_AOSP_XML,
+        }
+        htmls = {
+            "https://www.android.com/intl/en_ie/gms/": "GMS is not part of AOSP. GMS is only available through a license with Google.",
+            "https://www.android.com/gms/": "GMS is not part of AOSP. GMS is only available through a licence with Google.",
+            "https://www.bluestacks.com/mac": "Is BlueStacks Air Free for Mac users? Yes, it’s completely free.",
+            "https://www.bluestacks.com/terms-and-privacy.html": (
+                "you won’t use, copy, reproduce, modify, translate, publish, broadcast, transmit, distribute "
+                "any Content not owned by you, (i) without the prior consent of the owner of that Content"
+            ),
+            "https://support.bluestacks.com/hc/en-us/articles/50334359047949-BlueStacks-Desktop-on-Mac": (
+                "Note: ADB (Android Debug Bridge) is disabled by default."
+            ),
+            "https://www.genymotion.com/product-desktop/download/": self.SAMPLE_GENY_HTML,
+            "https://docs.genymotion.com/quickstart/desktop_install/": (
+                "At first start, Genymotion Desktop will require you to log in:"
+            ),
+            "https://docs.genymotion.com/usage/desktop/license_registration/": (
+                "Genymotion Desktop automatically connects to your user account to check the validity of the license key. "
+                "If you are off-line, you need to connect it to the Internet after 15 days."
+            ),
+            "https://docs.genymotion.com/features/opengapps/": (
+                "for Intellectual Property reasons, Google Apps and Google Play services are not included in Genymotion virtual devices by default."
+            ),
+            "https://www.mumuplayer.com/terms-of-use.html": (
+                "adapt, modify, translate, arrange, distribute, create derivative works, reverse engineer; "
+                "2.2 A membership is required in order to use the MuMuPlayer Mobile and MuMuPlayer for macOS."
+            ),
+            "https://www.mumuplayer.com/help/mac/free-trial-and-membership.html": (
+                "MuMuPlayer for Mac offers a 7-day free trial. After the trial period ends, you will need to pay for membership to continue using the service."
+            ),
+        }
+        return xmls, htmls
+
+    def _mutate_only_section4(self, content: str, old: str, new: str) -> str:
+        marker = "## 4. 候選方案逐元件授權查核表"
+        idx = content.index(marker)
+        head, tail = content[:idx], content[idx:]
+        self.assertIn(old, tail, f"Expected target {old!r} in Section 4")
+        return head + tail.replace(old, new, 1)
 
     # --- Positive baseline tests ---
 
@@ -847,34 +1341,20 @@ class VerifyP0UnitTests(unittest.TestCase):
         scope = classify_document_urls(all_urls)
         classified_count = sum(len(v) for v in scope.values())
         self.assertEqual(classified_count, len(all_urls))
-        self.assertGreaterEqual(len(scope["skipped_large_archives"]), 7)
+        self.assertGreaterEqual(len(scope["skipped_large_archives"]), 10)
         self.assertIn("https://www.ldplayer.net/", scope["skipped_restricted_hosts"])
 
-    def test_positive_valid_manifest_and_genymotion_card_pass(self) -> None:
-        doc_pkg = DocumentedPackage(
-            package_id="platform-tools",
-            filename="platform-tools_r37.0.3-darwin.zip",
-            version="37.0.3",
-            size_raw="16,597,626",
-            size_bytes=16597626,
-            hash_algo="SHA-1",
-            hash_value="d48920e2650321710b4d15d3acd9e277d59cd55b",
-            license_id="android-sdk-license",
-            source_url="https://dl.google.com/android/repository/repository2-3.xml",
-        )
-        errs = verify_sdk_manifest_entries(
-            {"https://dl.google.com/android/repository/repository2-3.xml": self.SAMPLE_XML},
-            [doc_pkg],
-        )
+    def test_positive_closed_loop_with_full_valid_replayed_responses_passes(self) -> None:
+        content = self._read_real_audit()
+        documented, errs = validate_audit_markdown(content)
         self.assertEqual(errs, [])
-        geny_errs = verify_genymotion_download_html(
-            self.SAMPLE_GENY_HTML,
-            "genymotion-3.12.0.dmg",
-            "994c24a56cd66dfd78e142a16f26cabf600c30efe831fd7f1415d78c9977cd42",
-        )
-        self.assertEqual(geny_errs, [])
+        xmls, htmls = self._build_full_valid_replayed_responses()
+        cited = {u.split("#", 1)[0] for u in extract_all_urls(content)}
+        verified_ids, loop_errs = verify_required_sources_closed_loop(cited, xmls, htmls, documented)
+        self.assertEqual(loop_errs, [])
+        self.assertEqual(len(verified_ids), len(REQUIRED_LIVE_SOURCES))
 
-    # --- Isolated negative regression tests ---
+    # --- Round-1 isolated negative regression tests (preserved) ---
 
     def test_negative_swapped_sha1_between_two_packages(self) -> None:
         content = self._read_real_audit()
@@ -925,22 +1405,22 @@ class VerifyP0UnitTests(unittest.TestCase):
         self.assertTrue(any("genymotion-3.12.0.dmg" in e and "hash" in e for e in errs), errs)
 
     def test_negative_policy_flipped_to_allow_distribution(self) -> None:
+        bs_src = next(s for s in REQUIRED_LIVE_SOURCES if s.source_id == "bluestacks-terms")
         permissive_bs = (
             "<html><body>You are explicitly allowed to copy, reproduce, modify, and distribute "
             "any Content freely without restriction.</body></html>"
         )
-        errs = verify_policy_page_clauses({"https://www.bluestacks.com/terms-and-privacy.html": permissive_bs})
-        self.assertTrue(any("BlueStacks Terms" in e for e in errs), errs)
+        errs = verify_single_html_source(bs_src, permissive_bs, [])
+        self.assertTrue(any("bluestacks-terms" in e for e in errs), errs)
 
     def test_negative_genymotion_15_days_changed_to_trial_period(self) -> None:
+        geny_src = next(s for s in REQUIRED_LIVE_SOURCES if s.source_id == "genymotion-license-guide")
         trial_html = (
             "<html><body>Genymotion Desktop offers a 15 days free trial period for new users "
             "before choosing a subscription plan.</body></html>"
         )
-        errs = verify_policy_page_clauses(
-            {"https://docs.genymotion.com/usage/desktop/license_registration/": trial_html}
-        )
-        self.assertTrue(any("15-day offline re-verification" in e for e in errs), errs)
+        errs = verify_single_html_source(geny_src, trial_html, [])
+        self.assertTrue(any("genymotion-license-guide" in e for e in errs), errs)
 
     def test_negative_cjk_adjacent_emulator_serial_detected(self) -> None:
         leaked = "測試emulator-5554紀錄與實機emulator-5582輸出"
@@ -950,20 +1430,19 @@ class VerifyP0UnitTests(unittest.TestCase):
     def test_negative_timeout_error_handled_without_crash(self) -> None:
         with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("read operation timed out")):
             with self.assertRaises(FetchError) as ctx:
-                fetch_text("https://example.invalid/manifest.xml", timeout=1)
+                fetch_text("https://dl.google.com/android/repository/repository2-3.xml", timeout=1)
         self.assertIn("TimeoutError", str(ctx.exception))
-        self.assertIn("https://example.invalid/manifest.xml", str(ctx.exception))
+        self.assertIn("https://dl.google.com/android/repository/repository2-3.xml", str(ctx.exception))
 
-        # Verify run_live_checks catches FetchError and returns non-empty error list (non-zero CLI exit)
         with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("simulated timeout")):
-            _, errs = run_live_checks(AUDIT_DOC)
+            _, _, errs = run_live_checks(AUDIT_DOC)
         self.assertTrue(any("TimeoutError" in e for e in errs), errs)
 
     def test_negative_missing_audit_file_and_missing_sdk_clause(self) -> None:
         _, _, missing_errs = run_offline_checks(REPO_ROOT / "docs" / "does-not-exist.md")
         self.assertTrue(any("Audit document missing" in e for e in missing_errs), missing_errs)
 
-        trimmed_xml = self.SAMPLE_XML.replace(
+        trimmed_xml = self.SAMPLE_REPO_XML.replace(
             "3.4 You may not use the SDK for any purpose not expressly permitted by the License Agreement.", ""
         )
         doc_pkg = DocumentedPackage(
@@ -982,6 +1461,112 @@ class VerifyP0UnitTests(unittest.TestCase):
             [doc_pkg],
         )
         self.assertTrue(any("Missing expected clause in android-sdk-license" in e for e in errs), errs)
+
+    # --- Round-2 §4 exact per-column matching negative tests (preserving §3 untouched!) ---
+
+    def test_negative_section4_only_version_tampered(self) -> None:
+        mutated = self._mutate_only_section4(self._read_real_audit(), "現行清單：`37.3.10`", "現行清單：`99.0`")
+        _, errs = validate_audit_markdown(mutated)
+        self.assertTrue(any("emulator" in e and "version" in e and "99.0" in e for e in errs), errs)
+
+    def test_negative_section4_only_size_prefix_digit_tampered(self) -> None:
+        mutated = self._mutate_only_section4(self._read_real_audit(), "`420,629,851` bytes", "`9420,629,851` bytes")
+        _, errs = validate_audit_markdown(mutated)
+        self.assertTrue(any("emulator" in e and "size_bytes" in e and "9420629851" in e for e in errs), errs)
+
+    def test_negative_section4_only_license_prefix_tampered(self) -> None:
+        mutated = self._mutate_only_section4(
+            self._read_real_audit(), "掛載 `android-sdk-license`", "掛載 `bad-android-sdk-license`"
+        )
+        _, errs = validate_audit_markdown(mutated)
+        self.assertTrue(
+            any("emulator" in e and "license_id" in e and "bad-android-sdk-license" in e for e in errs), errs
+        )
+
+    def test_negative_section4_only_direct_url_tampered(self) -> None:
+        mutated = self._mutate_only_section4(
+            self._read_real_audit(),
+            "https://dl.google.com/android/repository/emulator-darwin_aarch64-16970787.zip",
+            "https://dl.google.com/android/repository/wrong-darwin",
+        )
+        _, errs = validate_audit_markdown(mutated)
+        self.assertTrue(any("emulator" in e and "direct_download_url" in e for e in errs), errs)
+
+    def test_negative_section4_missing_detail_row(self) -> None:
+        content = self._read_real_audit()
+        lines = content.splitlines()
+        emu_idx = next(i for i, l in enumerate(lines) if "引擎本體：Android Emulator" in l)
+        mutated = "\n".join(lines[:emu_idx] + lines[emu_idx + 1 :])
+        _, errs = validate_audit_markdown(mutated)
+        self.assertTrue(any("missing row" in e and "emulator" in e for e in errs), errs)
+
+    def test_negative_section4_duplicate_detail_row(self) -> None:
+        content = self._read_real_audit()
+        lines = content.splitlines()
+        emu_idx = next(i for i, l in enumerate(lines) if "引擎本體：Android Emulator" in l)
+        mutated = "\n".join(lines[: emu_idx + 1] + [lines[emu_idx]] + lines[emu_idx + 1 :])
+        _, errs = validate_audit_markdown(mutated)
+        self.assertTrue(any("duplicate rows" in e and "emulator" in e for e in errs), errs)
+
+    # --- Round-2 required-source closed-loop negative tests ---
+
+    def test_negative_required_source_single_removal_bluestacks_terms_with_replayed_responses(self) -> None:
+        content = self._read_real_audit()
+        documented, _ = parse_package_registry_table(content)
+        mutated = content.replace("https://www.bluestacks.com/terms-and-privacy.html", "REMOVED_URL")
+        cited = {u.split("#", 1)[0] for u in extract_all_urls(mutated)}
+        xmls, htmls = self._build_full_valid_replayed_responses()
+        verified_ids, errs = verify_required_sources_closed_loop(cited, xmls, htmls, documented)
+        self.assertNotIn("bluestacks-terms", verified_ids)
+        self.assertTrue(any("bluestacks-terms" in e and "NOT cited" in e for e in errs), errs)
+
+    def test_negative_required_source_single_removal_genymotion_license_guide_with_replayed_responses(self) -> None:
+        content = self._read_real_audit()
+        documented, _ = parse_package_registry_table(content)
+        mutated = content.replace("https://docs.genymotion.com/usage/desktop/license_registration/", "REMOVED_URL")
+        cited = {u.split("#", 1)[0] for u in extract_all_urls(mutated)}
+        xmls, htmls = self._build_full_valid_replayed_responses()
+        verified_ids, errs = verify_required_sources_closed_loop(cited, xmls, htmls, documented)
+        self.assertNotIn("genymotion-license-guide", verified_ids)
+        self.assertTrue(any("genymotion-license-guide" in e and "NOT cited" in e for e in errs), errs)
+
+    def test_negative_required_sources_combined_removal_with_replayed_responses(self) -> None:
+        content = self._read_real_audit()
+        documented, _ = parse_package_registry_table(content)
+        mutated = (
+            content
+            .replace("https://www.bluestacks.com/terms-and-privacy.html", "REMOVED_BS")
+            .replace("https://docs.genymotion.com/usage/desktop/license_registration/", "REMOVED_GENY")
+            .replace("https://www.mumuplayer.com/help/mac/free-trial-and-membership.html", "REMOVED_MUMU")
+        )
+        cited = {u.split("#", 1)[0] for u in extract_all_urls(mutated)}
+        xmls, htmls = self._build_full_valid_replayed_responses()
+        verified_ids, errs = verify_required_sources_closed_loop(cited, xmls, htmls, documented)
+        for missing_id in ("bluestacks-terms", "genymotion-license-guide", "mumu-mac-trial"):
+            self.assertNotIn(missing_id, verified_ids)
+            self.assertTrue(any(missing_id in e and "NOT cited" in e for e in errs), errs)
+
+    def test_negative_required_source_missing_response(self) -> None:
+        content = self._read_real_audit()
+        documented, _ = parse_package_registry_table(content)
+        cited = {u.split("#", 1)[0] for u in extract_all_urls(content)}
+        xmls, htmls = self._build_full_valid_replayed_responses()
+        del htmls["https://www.bluestacks.com/terms-and-privacy.html"]
+        del htmls["https://docs.genymotion.com/usage/desktop/license_registration/"]
+        verified_ids, errs = verify_required_sources_closed_loop(cited, xmls, htmls, documented)
+        self.assertNotIn("bluestacks-terms", verified_ids)
+        self.assertNotIn("genymotion-license-guide", verified_ids)
+        self.assertTrue(any("bluestacks-terms" in e and "missing valid HTML response" in e for e in errs), errs)
+        self.assertTrue(
+            any("genymotion-license-guide" in e and "missing valid HTML response" in e for e in errs), errs
+        )
+
+    def test_negative_unapproved_host_blocked_without_network_call(self) -> None:
+        with mock.patch("urllib.request.urlopen") as mocked_open:
+            with self.assertRaises(FetchError) as ctx:
+                fetch_text("https://unapproved.example.com/payload")
+        mocked_open.assert_not_called()
+        self.assertIn("Unapproved host", str(ctx.exception))
 
 
 def print_url_scope_summary(url_scope: dict[str, list[str]]) -> None:
@@ -1004,8 +1589,8 @@ def print_url_scope_summary(url_scope: dict[str, list[str]]) -> None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Verify P0 component & license audit evidence.")
-    parser.add_argument("--offline", action="store_true", help="Validate structured rows, markers, and privacy hygiene.")
-    parser.add_argument("--live", action="store_true", help="Verify live manifests, bound hashes, clauses, and URLs.")
+    parser.add_argument("--offline", action="store_true", help="Validate exact §3/§4 fields, citations, and privacy hygiene.")
+    parser.add_argument("--live", action="store_true", help="Verify closed-loop required sources, manifests, hashes, and URLs.")
     parser.add_argument("--test", action="store_true", help="Run isolated negative & positive unit tests.")
     args = parser.parse_args(argv)
 
@@ -1022,7 +1607,7 @@ def main(argv: list[str]) -> int:
             exit_code = 1
 
     if args.offline:
-        print("=== Running offline structured package, URL scope & privacy checks ===")
+        print("=== Running offline exact §3/§4 field, citation, URL scope & privacy checks ===")
         documented, url_scope, errs = run_offline_checks(AUDIT_DOC)
         if errs:
             for e in errs:
@@ -1031,14 +1616,14 @@ def main(argv: list[str]) -> int:
         else:
             print(
                 f"PASS: {AUDIT_DOC.relative_to(REPO_ROOT)} validated "
-                f"({len(documented)} bound package rows, {len(REQUIRED_AUDIT_MARKERS)} markers, "
-                f"{len(FORBIDDEN_PRIVACY_PATTERNS)} privacy checks)."
+                f"({len(documented)} exact §3/§4 package rows, {len(REQUIRED_LIVE_SOURCES)} required source citations, "
+                f"{len(REQUIRED_AUDIT_MARKERS)} markers, {len(FORBIDDEN_PRIVACY_PATTERNS)} privacy checks)."
             )
             print_url_scope_summary(url_scope)
 
     if args.live:
-        print("=== Running live official manifest, bound hash, clause & URL checks ===")
-        url_scope, errs = run_live_checks(AUDIT_DOC)
+        print("=== Running live closed-loop required-source, manifest, hash & URL checks ===")
+        url_scope, verified_ids, errs = run_live_checks(AUDIT_DOC)
         print_url_scope_summary(url_scope)
         if errs:
             for e in errs:
@@ -1046,11 +1631,12 @@ def main(argv: list[str]) -> int:
             exit_code = 1
         else:
             print(
-                "PASS: Live manifest metadata, Genymotion macOS card SHA-256, cited verbatim policy "
-                "sentences, and reachable public reference URLs verified."
+                f"PASS: Closed-loop verification succeeded for all {len(verified_ids)}/{len(REQUIRED_LIVE_SOURCES)} "
+                f"required official sources (document citation + HTTP 200 response + exact content/hash check)."
             )
+            print("Verified required source IDs: " + ", ".join(verified_ids))
             print(
-                "NOTE: Automated verification covers official manifest metadata, hashes, URL reachability "
+                "NOTE: Automated verification covers official manifest metadata, hashes, approved URL reachability "
                 "(excluding large binary archives and 403-restricted hosts), and verbatim policy text presence; "
                 "legal interpretation and license exception applicability require manual review."
             )
