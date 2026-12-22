@@ -1,0 +1,61 @@
+target/
+
+# macOS and local logs
+.DS_Store
+*.log
+*.log.*
+*.crash
+
+# Craft Everything workspace, prompts and local analysis
+/craft.json
+/feed.json
+/usage.json
+/mechanics.json
+/MECHANICS.md
+/capture/
+/checks/
+/inbox/
+/investigation.cany/
+/pinned/
+/reference/
+/shots/
+
+# Local VM test report, screenshots and diagnostic output
+/docs/ORBIT-PROBE.md
+/docs/evidence/
+
+# Environment secrets, ADB identities and signing keys
+.env
+.env.*
+!.env.example
+!.env.template
+/.secrets/
+local.properties
+adbkey
+adbkey.pub
+*.key
+*.pem
+*.p12
+*.pfx
+*.p8
+*.jks
+*.keystore
+*.mobileprovision
+*.provisionprofile
+
+# Android SDK state, virtual devices and persistent guest data
+.android/
+*.avd/
+*.gmad/
+/avd/
+/instances/
+*.img
+*.qcow2
+*.sparsebundle/
+*.sparseimage
+
+# Local app and installer builds
+/dist/
+*.app/
+*.dmg
+*.pkg
