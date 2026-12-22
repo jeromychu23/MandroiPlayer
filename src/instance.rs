@@ -1,14 +1,16 @@
-//! Isolated MandroiPlayer VM instance management, dedicated `ANDROID_AVD_HOME`,
-//! landscape Google Play AVD provisioning, managed port allocation, and stale-lock recovery.
-//!
-//! Safety guarantee: refuses to operate on `~/.android/avd` or any AVD whose name
-//! does not begin with `mandroiplayer-isolated-`.
+//! Isolated MandroiPlayer VM instance management:
+//! - Dedicated `ANDROID_AVD_HOME` (hard guard against `~/.android` / `~/.android/avd`)
+//! - Strict anti-symlink escape checks for all managed writes and lock removals
+//! - Atomic cross-process operation mutex (`.op.lock` via `create_new`)
+//! - 4-dimensional instance lock metadata (instance_uid, canonical paths, pid + lstart, serial/port)
+//! - Pinned system image persistence (prevents silent image swaps on SDK updates)
 
 use crate::runtime::PlaySystemImage;
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -50,6 +52,10 @@ pub struct InstanceProfile {
     pub height: u32,
     pub dpi: u32,
     pub disk_data_gib: u32,
+    /// Pinned relative system image directory (e.g. `system-images/android-35/google_apis_playstore/arm64-v8a/`).
+    /// Once provisioned, an existing AVD stays pinned to this image even if newer SDK images are installed.
+    pub pinned_sysdir: Option<String>,
+    pub pinned_api_dir: Option<String>,
 }
 
 impl Default for InstanceProfile {
@@ -63,6 +69,8 @@ impl Default for InstanceProfile {
             height: 1080,
             dpi: 270,
             disk_data_gib: 10,
+            pinned_sysdir: None,
+            pinned_api_dir: None,
         }
     }
 }
@@ -91,14 +99,9 @@ impl InstanceProfile {
         Ok(())
     }
 
-    pub fn save_atomic(&self, path: &Path) -> Result<(), String> {
-        self.validate()?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("無法建立實例設定目錄：{e}"))?;
-        }
-        let body = format!(
-            "schema_version=1\nid={}\ndisplay_name={}\nvcpu={}\nram_mib={}\nwidth={}\nheight={}\ndpi={}\ndisk_data_gib={}\n",
+    pub fn serialize(&self) -> String {
+        let mut body = format!(
+            "schema_version=2\nid={}\ndisplay_name={}\nvcpu={}\nram_mib={}\nwidth={}\nheight={}\ndpi={}\ndisk_data_gib={}\n",
             self.id,
             self.display_name,
             self.vcpu,
@@ -108,7 +111,13 @@ impl InstanceProfile {
             self.dpi,
             self.disk_data_gib
         );
-        atomic_write(path, &body)
+        if let Some(sysdir) = &self.pinned_sysdir {
+            body.push_str(&format!("pinned_sysdir={sysdir}\n"));
+        }
+        if let Some(api) = &self.pinned_api_dir {
+            body.push_str(&format!("pinned_api_dir={api}\n"));
+        }
+        body
     }
 
     pub fn load_or_default(path: &Path) -> Self {
@@ -154,6 +163,8 @@ impl InstanceProfile {
                         p.disk_data_gib = n;
                     }
                 }
+                "pinned_sysdir" if !v.is_empty() => p.pinned_sysdir = Some(v.to_owned()),
+                "pinned_api_dir" if !v.is_empty() => p.pinned_api_dir = Some(v.to_owned()),
                 _ => {}
             }
         }
@@ -166,23 +177,53 @@ impl InstanceProfile {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InstanceLock {
-    pub avd_id: String,
+pub struct ProcessSnapshot {
     pub pid: u32,
+    pub lstart: String,
+    pub command: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcessIdentityStatus {
+    AliveVerified(ProcessSnapshot),
+    Dead,
+    IdentityMismatch(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstanceLock {
+    pub instance_uid: String,
+    pub avd_id: String,
+    pub canonical_data_root: PathBuf,
+    pub canonical_avd_dir: PathBuf,
+    pub pid: u32,
+    pub process_lstart: String,
     pub console_port: u16,
     pub serial: String,
     pub started_epoch: u64,
 }
 
 impl InstanceLock {
-    pub fn new(avd_id: &str, pid: u32, console_port: u16) -> Self {
-        let started_epoch = SystemTime::now()
+    pub fn new(
+        avd_id: &str,
+        canonical_data_root: PathBuf,
+        canonical_avd_dir: PathBuf,
+        pid: u32,
+        process_lstart: String,
+        console_port: u16,
+    ) -> Self {
+        let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .unwrap_or_default();
+        let started_epoch = now.as_secs();
+        let instance_uid = format!("mp-{}-{pid}", now.as_nanos());
         Self {
+            instance_uid,
             avd_id: avd_id.to_owned(),
+            canonical_data_root,
+            canonical_avd_dir,
             pid,
+            process_lstart,
             console_port,
             serial: format!("emulator-{console_port}"),
             started_epoch,
@@ -191,44 +232,139 @@ impl InstanceLock {
 
     pub fn serialize(&self) -> String {
         format!(
-            "avd_id={}\npid={}\nconsole_port={}\nserial={}\nstarted_epoch={}\n",
-            self.avd_id, self.pid, self.console_port, self.serial, self.started_epoch
+            "schema_version=2\n\
+             instance_uid={}\n\
+             avd_id={}\n\
+             canonical_data_root={}\n\
+             canonical_avd_dir={}\n\
+             pid={}\n\
+             process_lstart={}\n\
+             console_port={}\n\
+             serial={}\n\
+             started_epoch={}\n",
+            self.instance_uid,
+            self.avd_id,
+            self.canonical_data_root.display(),
+            self.canonical_avd_dir.display(),
+            self.pid,
+            self.process_lstart,
+            self.console_port,
+            self.serial,
+            self.started_epoch
         )
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
+        let mut instance_uid = None;
         let mut avd_id = None;
+        let mut canonical_data_root = None;
+        let mut canonical_avd_dir = None;
         let mut pid = None;
+        let mut process_lstart = String::new();
         let mut console_port = None;
         let mut serial = None;
         let mut started_epoch = 0u64;
+
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
             };
             let v = v.trim();
             match k.trim() {
+                "instance_uid" if !v.is_empty() => instance_uid = Some(v.to_owned()),
                 "avd_id" => avd_id = Some(v.to_owned()),
+                "canonical_data_root" if !v.is_empty() => {
+                    canonical_data_root = Some(PathBuf::from(v))
+                }
+                "canonical_avd_dir" if !v.is_empty() => {
+                    canonical_avd_dir = Some(PathBuf::from(v))
+                }
                 "pid" => pid = v.parse::<u32>().ok(),
+                "process_lstart" => process_lstart = v.to_owned(),
                 "console_port" => console_port = v.parse::<u16>().ok(),
-                "serial" => serial = Some(v.to_owned()),
+                "serial" if !v.is_empty() => serial = Some(v.to_owned()),
                 "started_epoch" => started_epoch = v.parse::<u64>().unwrap_or(0),
                 _ => {}
             }
         }
+
         let avd_id = avd_id.ok_or("鎖檔缺少 avd_id")?;
         validate_isolated_avd_id(&avd_id)?;
-        let pid = pid.ok_or("鎖檔缺少 pid")?;
-        let console_port = console_port.ok_or("鎖檔缺少 console_port")?;
-        let serial = serial.unwrap_or_else(|| format!("emulator-{console_port}"));
+        let instance_uid = instance_uid.ok_or("鎖檔缺少 instance_uid（疑似舊版或損毀鎖檔）")?;
+        let canonical_data_root =
+            canonical_data_root.ok_or("鎖檔缺少 canonical_data_root（無法驗證資料目錄歸屬）")?;
+        let canonical_avd_dir =
+            canonical_avd_dir.ok_or("鎖檔缺少 canonical_avd_dir（無法驗證 AVD 路徑歸屬）")?;
+        let pid = pid.ok_or("鎖檔缺少有效 pid")?;
+        let console_port = console_port.ok_or("鎖檔缺少有效 console_port")?;
+        let expected_serial = format!("emulator-{console_port}");
+        let serial = serial.unwrap_or_else(|| expected_serial.clone());
+        if serial != expected_serial {
+            return Err(format!(
+                "鎖檔端點不一致：serial={serial} 與 console_port={console_port} 矛盾"
+            ));
+        }
+
         Ok(Self {
+            instance_uid,
             avd_id,
+            canonical_data_root,
+            canonical_avd_dir,
             pid,
+            process_lstart,
             console_port,
             serial,
             started_epoch,
         })
     }
+}
+
+/// Verifies whether `snapshot` matches the exact managed emulator process recorded in `lock`.
+pub fn evaluate_process_identity(
+    lock: &InstanceLock,
+    snapshot: Option<ProcessSnapshot>,
+) -> ProcessIdentityStatus {
+    let Some(proc_info) = snapshot else {
+        return ProcessIdentityStatus::Dead;
+    };
+    if proc_info.pid != lock.pid {
+        return ProcessIdentityStatus::IdentityMismatch(format!(
+            "PID 不符（預期 {}，實際 {}）",
+            lock.pid, proc_info.pid
+        ));
+    }
+    if !lock.process_lstart.is_empty() && proc_info.lstart.trim() != lock.process_lstart.trim() {
+        return ProcessIdentityStatus::IdentityMismatch(format!(
+            "PID {} 已被重用（啟動時間不符：預期 '{}'，實際 '{}'）",
+            lock.pid, lock.process_lstart, proc_info.lstart
+        ));
+    }
+    let lower = proc_info.command.to_ascii_lowercase();
+    if !(lower.contains("qemu") || lower.contains("emulator")) {
+        return ProcessIdentityStatus::IdentityMismatch(format!(
+            "PID {} 非模擬器行程（{}）",
+            lock.pid, proc_info.command
+        ));
+    }
+    if !proc_info.command.contains(&lock.avd_id) {
+        return ProcessIdentityStatus::IdentityMismatch(format!(
+            "PID {} 命令列未包含受管裝置名稱 '{}'",
+            lock.pid, lock.avd_id
+        ));
+    }
+    let port_flag = format!("-port {}", lock.console_port);
+    let port_eq_flag = format!("-port={}", lock.console_port);
+    let port_alt = format!(" {}", lock.console_port);
+    if !proc_info.command.contains(&port_flag)
+        && !proc_info.command.contains(&port_eq_flag)
+        && !proc_info.command.contains(&port_alt)
+    {
+        return ProcessIdentityStatus::IdentityMismatch(format!(
+            "PID {} 命令列未對應受管埠 {}",
+            lock.pid, lock.console_port
+        ));
+    }
+    ProcessIdentityStatus::AliveVerified(proc_info)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,7 +377,98 @@ pub enum ProvisionOutcome {
 pub enum LockInspection {
     NoLock,
     ActiveManaged(InstanceLock),
-    StaleRecovered { previous_pid: u32, removed_files: usize },
+    StaleDead {
+        lock: InstanceLock,
+    },
+    IdentityConflict {
+        lock: InstanceLock,
+        reason: String,
+    },
+    UnreadableOrCorrupt(String),
+}
+
+/// Cross-process atomic mutex guard preventing concurrent GUI/CLI start or recovery races.
+pub struct OperationMutexGuard {
+    path: PathBuf,
+}
+
+impl OperationMutexGuard {
+    pub fn try_acquire<F>(
+        store: &IsolatedStore,
+        avd_id: &str,
+        op_name: &str,
+        is_owner_pid_alive: F,
+    ) -> Result<Self, String>
+    where
+        F: Fn(u32) -> bool,
+    {
+        let inst_dir = store.ensure_safe_instance_dir(avd_id)?;
+        let op_lock_path = inst_dir.join(".op.lock");
+        store.ensure_safe_managed_path(&op_lock_path)?;
+
+        let my_pid = std::process::id();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let payload = format!("owner_pid={my_pid}\nop={op_name}\nepoch={now}\n");
+
+        for attempt in 0..2 {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&op_lock_path)
+            {
+                Ok(mut f) => {
+                    f.write_all(payload.as_bytes())
+                        .map_err(|e| format!("寫入互斥鎖失敗：{e}"))?;
+                    return Ok(Self { path: op_lock_path });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    store.ensure_safe_managed_path(&op_lock_path)?;
+                    let existing = fs::read_to_string(&op_lock_path).unwrap_or_default();
+                    let owner_pid = existing
+                        .lines()
+                        .find_map(|l| l.strip_prefix("owner_pid="))
+                        .and_then(|v| v.trim().parse::<u32>().ok());
+                    let existing_op = existing
+                        .lines()
+                        .find_map(|l| l.strip_prefix("op="))
+                        .unwrap_or("unknown");
+
+                    if let Some(pid) = owner_pid {
+                        if is_owner_pid_alive(pid) {
+                            return Err(format!(
+                                "已有另一個 MandroiPlayer 操作正在執行中（操作：{existing_op}，PID {pid}），請等候完成後再試。"
+                            ));
+                        }
+                        if attempt == 0 {
+                            let _ = fs::remove_file(&op_lock_path);
+                            continue;
+                        }
+                    }
+                    return Err(format!(
+                        "偵測到受管操作互斥鎖（{}），無法確認持有者已退出，已拒絕併發操作。",
+                        op_lock_path.display()
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!("無法取得操作互斥鎖：{e}"));
+                }
+            }
+        }
+        Err("取得操作互斥鎖重試失敗。".into())
+    }
+}
+
+impl Drop for OperationMutexGuard {
+    fn drop(&mut self) {
+        if let Ok(meta) = fs::symlink_metadata(&self.path) {
+            if !meta.file_type().is_symlink() {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -265,6 +492,13 @@ impl IsolatedStore {
             home.join("Library/Application Support/MandroiPlayer")
         };
 
+        // Reject if data_root itself is a symlink
+        if let Ok(meta) = fs::symlink_metadata(&data_root) {
+            if meta.file_type().is_symlink() {
+                return Err("SYMLINK_ESCAPE_REJECTED: 受管資料根目錄不可為符號連結。".into());
+            }
+        }
+
         let avd_home = data_root.join("avd");
         ensure_isolated_avd_home(&avd_home, home_dir.as_deref())?;
 
@@ -273,6 +507,89 @@ impl IsolatedStore {
             avd_home,
             home_dir,
         })
+    }
+
+    pub fn canonical_data_root(&self) -> Result<PathBuf, String> {
+        if let Ok(meta) = fs::symlink_metadata(&self.data_root) {
+            if meta.file_type().is_symlink() {
+                return Err("SYMLINK_ESCAPE_REJECTED: 受管資料根目錄不可為符號連結。".into());
+            }
+        }
+        fs::create_dir_all(&self.data_root)
+            .map_err(|e| format!("無法建立受管資料根目錄：{e}"))?;
+        fs::canonicalize(&self.data_root)
+            .map_err(|e| format!("無法解析受管資料根目錄：{e}"))
+    }
+
+    /// Strict anti-symlink escape guard: verifies no path component under `data_root`
+    /// (including target itself if present) is a symlink and that resolved parent stays inside `data_root`.
+    pub fn ensure_safe_managed_path(&self, target: &Path) -> Result<(), String> {
+        let rel = target.strip_prefix(&self.data_root).map_err(|_| {
+            format!(
+                "SYMLINK_ESCAPE_REJECTED: 目標路徑不在受管資料目錄內（{}）。",
+                target.display()
+            )
+        })?;
+
+        if let Ok(meta) = fs::symlink_metadata(&self.data_root) {
+            if meta.file_type().is_symlink() {
+                return Err("SYMLINK_ESCAPE_REJECTED: 受管資料根目錄為符號連結。".into());
+            }
+        }
+
+        let mut cursor = self.data_root.clone();
+        for comp in rel.components() {
+            match comp {
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err("SYMLINK_ESCAPE_REJECTED: 路徑包含非法越界元件。".into());
+                }
+                Component::CurDir => continue,
+                Component::Normal(part) => {
+                    cursor.push(part);
+                    if let Ok(meta) = fs::symlink_metadata(&cursor) {
+                        if meta.file_type().is_symlink() {
+                            return Err(format!(
+                                "SYMLINK_ESCAPE_REJECTED: 拒絕經由符號連結操作受管路徑（{}）。",
+                                cursor.display()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Canonical containment verification against existing ancestor
+        if self.data_root.exists() {
+            let canon_root = fs::canonicalize(&self.data_root)
+                .map_err(|e| format!("解析受管根目錄失敗：{e}"))?;
+            let mut ancestor = target.to_path_buf();
+            while !ancestor.exists() {
+                let Some(p) = ancestor.parent() else {
+                    break;
+                };
+                ancestor = p.to_path_buf();
+            }
+            if ancestor.exists() {
+                let canon_anc = fs::canonicalize(&ancestor)
+                    .map_err(|e| format!("解析受管路徑失敗：{e}"))?;
+                if !canon_anc.starts_with(&canon_root) {
+                    return Err(format!(
+                        "SYMLINK_ESCAPE_REJECTED: 路徑逃逸受管資料目錄（{}）。",
+                        target.display()
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn ensure_safe_instance_dir(&self, avd_id: &str) -> Result<PathBuf, String> {
+        let dir = self.instance_dir(avd_id)?;
+        self.ensure_safe_managed_path(&dir)?;
+        fs::create_dir_all(&dir).map_err(|e| format!("無法建立實例目錄：{e}"))?;
+        self.ensure_safe_managed_path(&dir)?;
+        Ok(dir)
     }
 
     pub fn instance_dir(&self, avd_id: &str) -> Result<PathBuf, String> {
@@ -302,11 +619,81 @@ impl IsolatedStore {
         Ok(self.avd_home.join(format!("{avd_id}.avd")))
     }
 
-    /// Creates a brand-new isolated Play-enabled landscape AVD or updates the
-    /// hardware config of an existing isolated AVD while preserving its userdata.
-    pub fn ensure_avd_provisioned(
+    pub fn save_profile(&self, profile: &InstanceProfile) -> Result<(), String> {
+        profile.validate()?;
+        let path = self.profile_path(&profile.id)?;
+        self.ensure_safe_instance_dir(&profile.id)?;
+        self.ensure_safe_managed_path(&path)?;
+        atomic_write(&path, &profile.serialize())
+    }
+
+    pub fn load_profile_for(&self, avd_id: &str) -> Result<InstanceProfile, String> {
+        validate_isolated_avd_id(avd_id)?;
+        let path = self.profile_path(avd_id)?;
+        self.ensure_safe_managed_path(&path)?;
+        let mut profile = InstanceProfile::load_or_default(&path);
+        profile.id = avd_id.to_owned();
+
+        // Also inspect existing config.ini for pinned image.sysdir.1 if profile didn't have it yet
+        if profile.pinned_sysdir.is_none() {
+            let cfg_path = self.avd_dir(avd_id)?.join("config.ini");
+            if self.ensure_safe_managed_path(&cfg_path).is_ok() {
+                if let Ok(cfg) = fs::read_to_string(&cfg_path) {
+                    if let Some(sysdir) = cfg
+                        .lines()
+                        .find_map(|l| l.strip_prefix("image.sysdir.1="))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        profile.pinned_sysdir = Some(sysdir.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(profile)
+    }
+
+    /// Resolves which Play system image to use for this instance without silently
+    /// switching an existing provisioned AVD to a newer API level when SDK updates.
+    pub fn resolve_image_for_profile<'a>(
         &self,
         profile: &InstanceProfile,
+        available_images: &'a [PlaySystemImage],
+    ) -> Result<&'a PlaySystemImage, String> {
+        if let Some(pinned) = &profile.pinned_sysdir {
+            let norm_pinned = pinned.trim_end_matches('/');
+            if let Some(matched) = available_images
+                .iter()
+                .find(|img| img.rel_sysdir.trim_end_matches('/') == norm_pinned)
+            {
+                return Ok(matched);
+            }
+            return Err(format!(
+                "PINNED_IMAGE_MISSING: 既有隔離裝置 '{}' 綁定的系統映像 '{}' 已不存在於目前 SDK（不自動偷換其他 API 映像以避免資料損毀）。",
+                profile.id, pinned
+            ));
+        }
+
+        if let Some(pinned_api) = &profile.pinned_api_dir {
+            if let Some(matched) = available_images.iter().find(|img| &img.api_dir == pinned_api) {
+                return Ok(matched);
+            }
+            return Err(format!(
+                "PINNED_IMAGE_MISSING: 既有隔離裝置 '{}' 綁定的系統版本 '{}' 已不存在於目前 SDK。",
+                profile.id, pinned_api
+            ));
+        }
+
+        available_images
+            .first()
+            .ok_or_else(|| "找不到可用的 ARM64 Google Play 系統映像。".to_owned())
+    }
+
+    /// Creates a brand-new isolated Play-enabled landscape AVD or updates the
+    /// hardware config of an existing isolated AVD while preserving its userdata and pinned image.
+    pub fn ensure_avd_provisioned(
+        &self,
+        profile: &mut InstanceProfile,
         image: &PlaySystemImage,
     ) -> Result<ProvisionOutcome, String> {
         profile.validate()?;
@@ -317,12 +704,31 @@ impl IsolatedStore {
         let config_path = avd_dir.join("config.ini");
         let inst_dir = self.instance_dir(&profile.id)?;
 
+        // Anti-symlink checks before creating/writing any file
+        self.ensure_safe_managed_path(&self.avd_home)?;
+        self.ensure_safe_managed_path(&avd_dir)?;
+        self.ensure_safe_managed_path(&ini_path)?;
+        self.ensure_safe_managed_path(&config_path)?;
+        self.ensure_safe_managed_path(&inst_dir)?;
+
         let existed = config_path.is_file() && ini_path.is_file();
+
+        // Pin system image on creation (or preserve existing pin)
+        if profile.pinned_sysdir.is_none() {
+            profile.pinned_sysdir = Some(image.rel_sysdir.clone());
+        }
+        if profile.pinned_api_dir.is_none() {
+            profile.pinned_api_dir = Some(image.api_dir.clone());
+        }
 
         fs::create_dir_all(&avd_dir)
             .map_err(|e| format!("無法建立隔離 AVD 目錄：{e}"))?;
         fs::create_dir_all(&inst_dir)
             .map_err(|e| format!("無法建立實例狀態目錄：{e}"))?;
+
+        // Re-verify after directory creation
+        self.ensure_safe_managed_path(&config_path)?;
+        self.ensure_safe_managed_path(&ini_path)?;
 
         let abs_avd_dir = fs::canonicalize(&avd_dir).unwrap_or(avd_dir);
         let root_ini = format!(
@@ -336,7 +742,7 @@ impl IsolatedStore {
         let config_ini = render_landscape_play_config(profile, image);
         atomic_write(&config_path, &config_ini)?;
 
-        profile.save_atomic(&self.profile_path(&profile.id)?)?;
+        self.save_profile(profile)?;
 
         Ok(if existed {
             ProvisionOutcome::ReusedExisting
@@ -347,49 +753,74 @@ impl IsolatedStore {
 
     pub fn read_lock(&self, avd_id: &str) -> Result<Option<InstanceLock>, String> {
         let path = self.lock_path(avd_id)?;
+        self.ensure_safe_managed_path(&path)?;
         if !path.is_file() {
             return Ok(None);
         }
         let text = fs::read_to_string(&path).map_err(|e| format!("讀取實例鎖檔失敗：{e}"))?;
-        InstanceLock::parse(&text).map(Some)
+        let lock = InstanceLock::parse(&text)?;
+        // Verify lock belongs to this exact managed store & AVD
+        let expected_root = self.canonical_data_root()?;
+        if lock.avd_id != avd_id || lock.canonical_data_root != expected_root {
+            return Err(format!(
+                "鎖檔歸屬不符（avd_id={}，data_root={}，預期={}）",
+                lock.avd_id,
+                lock.canonical_data_root.display(),
+                expected_root.display()
+            ));
+        }
+        Ok(Some(lock))
     }
 
     pub fn write_lock(&self, lock: &InstanceLock) -> Result<(), String> {
         validate_isolated_avd_id(&lock.avd_id)?;
         let path = self.lock_path(&lock.avd_id)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("無法建立鎖檔目錄：{e}"))?;
-        }
+        self.ensure_safe_instance_dir(&lock.avd_id)?;
+        self.ensure_safe_managed_path(&path)?;
         atomic_write(&path, &lock.serialize())
     }
 
+    /// Removes ONLY our verified `runtime.lock` and non-symlink `*.lock` files inside our isolated AVD dir.
     pub fn clear_lock_and_avd_stale_locks(&self, avd_id: &str) -> Result<usize, String> {
         validate_isolated_avd_id(avd_id)?;
         ensure_isolated_avd_home(&self.avd_home, self.home_dir.as_deref())?;
         let mut removed = 0usize;
 
         let lock_file = self.lock_path(avd_id)?;
+        self.ensure_safe_managed_path(&lock_file)?;
         if lock_file.is_file() {
             fs::remove_file(&lock_file).map_err(|e| format!("無法移除殘留鎖檔：{e}"))?;
             removed += 1;
         }
 
-        // Remove stale QEMU/AVD *.lock files strictly inside this isolated AVD dir
         let avd_dir = self.avd_dir(avd_id)?;
+        self.ensure_safe_managed_path(&avd_dir)?;
         if avd_dir.is_dir() {
             if let Ok(entries) = fs::read_dir(&avd_dir) {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    let name = entry.file_name();
-                    let name_str = name.to_string_lossy();
-                    if name_str.ends_with(".lock") {
-                        if path.is_dir() {
-                            if fs::remove_dir_all(&path).is_ok() {
-                                removed += 1;
-                            }
-                        } else if fs::remove_file(&path).is_ok() {
-                            removed += 1;
-                        }
+                    let name_str = entry.file_name().to_string_lossy().into_owned();
+                    if !name_str.ends_with(".lock") {
+                        continue;
+                    }
+                    // Reject any symlink inside .avd before deleting!
+                    self.ensure_safe_managed_path(&path)?;
+                    let meta = fs::symlink_metadata(&path)
+                        .map_err(|e| format!("檢查鎖檔屬性失敗：{e}"))?;
+                    if meta.file_type().is_symlink() {
+                        return Err(format!(
+                            "SYMLINK_ESCAPE_REJECTED: 拒絕移除符號連結鎖檔（{}）。",
+                            path.display()
+                        ));
+                    }
+                    if meta.is_dir() {
+                        fs::remove_dir_all(&path)
+                            .map_err(|e| format!("移除鎖檔目錄失敗：{e}"))?;
+                        removed += 1;
+                    } else {
+                        fs::remove_file(&path)
+                            .map_err(|e| format!("移除鎖檔失敗：{e}"))?;
+                        removed += 1;
                     }
                 }
             }
@@ -397,25 +828,22 @@ impl IsolatedStore {
         Ok(removed)
     }
 
-    pub fn inspect_and_recover_stale_lock<F>(
-        &self,
-        avd_id: &str,
-        is_managed_pid_alive: F,
-    ) -> Result<LockInspection, String>
+    /// Inspects the lockfile WITHOUT auto-deleting unreadable/corrupt or identity-conflicting locks.
+    pub fn inspect_lock<F>(&self, avd_id: &str, inspect_process: F) -> LockInspection
     where
-        F: Fn(u32, &str) -> bool,
+        F: Fn(u32) -> Option<ProcessSnapshot>,
     {
-        let Some(lock) = self.read_lock(avd_id)? else {
-            return Ok(LockInspection::NoLock);
-        };
-        if is_managed_pid_alive(lock.pid, &lock.avd_id) {
-            return Ok(LockInspection::ActiveManaged(lock));
+        match self.read_lock(avd_id) {
+            Ok(None) => LockInspection::NoLock,
+            Err(e) => LockInspection::UnreadableOrCorrupt(e),
+            Ok(Some(lock)) => match evaluate_process_identity(&lock, inspect_process(lock.pid)) {
+                ProcessIdentityStatus::AliveVerified(_) => LockInspection::ActiveManaged(lock),
+                ProcessIdentityStatus::Dead => LockInspection::StaleDead { lock },
+                ProcessIdentityStatus::IdentityMismatch(reason) => {
+                    LockInspection::IdentityConflict { lock, reason }
+                }
+            },
         }
-        let removed_files = self.clear_lock_and_avd_stale_locks(avd_id)?;
-        Ok(LockInspection::StaleRecovered {
-            previous_pid: lock.pid,
-            removed_files,
-        })
     }
 }
 
@@ -507,8 +935,6 @@ pub fn render_landscape_play_config(profile: &InstanceProfile, image: &PlaySyste
     )
 }
 
-/// Allocates an even console port in `[MANAGED_PORT_START, MANAGED_PORT_END]` whose
-/// `(port, port + 1)` pair are both currently unbound on localhost.
 pub fn allocate_managed_port() -> Result<u16, String> {
     for port in (MANAGED_PORT_START..=MANAGED_PORT_END).step_by(2) {
         let console_ok = TcpListener::bind(("127.0.0.1", port)).is_ok();
@@ -522,21 +948,43 @@ pub fn allocate_managed_port() -> Result<u16, String> {
     ))
 }
 
-/// Checks via `ps` whether `pid` is alive and appears to be an emulator/qemu process
-/// associated with `avd_id`.
-pub fn is_system_managed_pid_alive(pid: u32, avd_id: &str) -> bool {
-    let output = Command::new("/bin/ps")
-        .args(["-p", &pid.to_string(), "-o", "command="])
-        .output();
-    let Ok(out) = output else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
+/// Queries macOS `/bin/ps` for `lstart` and full command line of `pid`.
+pub fn inspect_system_process(pid: u32) -> Option<ProcessSnapshot> {
+    let pid_s = pid.to_string();
+    let lstart_out = Command::new("/bin/ps")
+        .args(["-p", &pid_s, "-o", "lstart="])
+        .output()
+        .ok()?;
+    if !lstart_out.status.success() {
+        return None;
     }
-    let cmd = String::from_utf8_lossy(&out.stdout);
-    let lower = cmd.to_ascii_lowercase();
-    (lower.contains("qemu") || lower.contains("emulator")) && cmd.contains(avd_id)
+    let lstart = String::from_utf8_lossy(&lstart_out.stdout).trim().to_owned();
+    if lstart.is_empty() {
+        return None;
+    }
+    let cmd_out = Command::new("/bin/ps")
+        .args(["-p", &pid_s, "-o", "command="])
+        .output()
+        .ok()?;
+    if !cmd_out.status.success() {
+        return None;
+    }
+    let command = String::from_utf8_lossy(&cmd_out.stdout).trim().to_owned();
+    if command.is_empty() {
+        return None;
+    }
+    Some(ProcessSnapshot {
+        pid,
+        lstart,
+        command,
+    })
+}
+
+pub fn is_system_pid_exists(pid: u32) -> bool {
+    Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "pid="])
+        .output()
+        .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
 }
 
 fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
@@ -551,6 +999,7 @@ fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
 
     fn temp_root(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -565,12 +1014,12 @@ mod tests {
         dir
     }
 
-    fn fake_play_image() -> PlaySystemImage {
+    fn fake_play_image(api: &str, sort: (u32, u32)) -> PlaySystemImage {
         PlaySystemImage {
-            api_dir: "android-37.0".into(),
-            api_sort_key: (37, 0),
-            rel_sysdir: "system-images/android-37.0/google_apis_playstore/arm64-v8a/".into(),
-            abs_dir: PathBuf::from("/fake/sdk/system-images/android-37.0/google_apis_playstore/arm64-v8a"),
+            api_dir: api.into(),
+            api_sort_key: sort,
+            rel_sysdir: format!("system-images/{api}/google_apis_playstore/arm64-v8a/"),
+            abs_dir: PathBuf::from(format!("/fake/sdk/system-images/{api}/google_apis_playstore/arm64-v8a")),
             pkg_revision: Some("8".into()),
         }
     }
@@ -597,80 +1046,137 @@ mod tests {
     }
 
     #[test]
-    fn first_create_and_reopen_preserves_userdata_and_writes_landscape_play_config() {
-        let root = temp_root("provision");
+    fn first_create_and_reopen_preserves_userdata_and_pins_system_image() {
+        let root = temp_root("provision-pin");
         let store = IsolatedStore::resolve(Some(root.clone())).unwrap();
-        let profile = InstanceProfile::default();
-        let img = fake_play_image();
+        let mut profile = InstanceProfile::default();
+        profile.width = 2560;
+        profile.height = 1440;
+        profile.dpi = 360;
 
-        let first = store.ensure_avd_provisioned(&profile, &img).unwrap();
+        let img35 = fake_play_image("android-35", (35, 0));
+        let img37 = fake_play_image("android-37.0", (37, 0));
+
+        let first = store.ensure_avd_provisioned(&mut profile, &img35).unwrap();
         assert_eq!(first, ProvisionOutcome::CreatedFresh);
+        assert_eq!(profile.pinned_api_dir.as_deref(), Some("android-35"));
 
         let avd_dir = store.avd_dir(&profile.id).unwrap();
-        let cfg = fs::read_to_string(avd_dir.join("config.ini")).unwrap();
-        assert!(cfg.contains("PlayStore.enabled=true"));
-        assert!(cfg.contains("hw.initialOrientation=landscape"));
-        assert!(cfg.contains("showDeviceFrame=no"));
-        assert!(cfg.contains("hw.lcd.width=1920"));
-        assert!(cfg.contains("hw.lcd.height=1080"));
-        assert!(cfg.contains("hw.lcd.density=270"));
+        let userdata = avd_dir.join("userdata-qemu.img");
+        fs::write(&userdata, b"persisted-data").unwrap();
 
-        // Simulate persisted userdata file created on first boot
-        let userdata_marker = avd_dir.join("userdata-qemu.img");
-        fs::write(&userdata_marker, b"persisted-data").unwrap();
+        // Reload saved profile (simulating CLI without display flags + newer SDK image added)
+        let mut reloaded = store.load_profile_for(&profile.id).unwrap();
+        assert_eq!((reloaded.width, reloaded.height, reloaded.dpi), (2560, 1440, 360));
+        let imgs = [img37.clone(), img35.clone()];
+        let chosen = store
+            .resolve_image_for_profile(&reloaded, &imgs)
+            .unwrap();
+        assert_eq!(chosen.api_dir, "android-35", "must not silently upgrade pinned image");
 
-        let second = store.ensure_avd_provisioned(&profile, &img).unwrap();
+        // If pinned image disappears from SDK, fail loudly rather than swapping silently
+        let err = store
+            .resolve_image_for_profile(&reloaded, &[img37])
+            .unwrap_err();
+        assert!(err.contains("PINNED_IMAGE_MISSING"), "{err}");
+
+        let second = store.ensure_avd_provisioned(&mut reloaded, &img35).unwrap();
         assert_eq!(second, ProvisionOutcome::ReusedExisting);
-        assert_eq!(fs::read(&userdata_marker).unwrap(), b"persisted-data");
+        assert_eq!(fs::read(&userdata).unwrap(), b"persisted-data");
 
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn stale_lock_recovery_cleans_only_isolated_locks_and_preserves_userdata() {
-        let root = temp_root("stale-lock");
+    fn rejects_symlink_escape_for_config_write_and_lock_cleanup() {
+        let root = temp_root("symlink");
+        let outside = temp_root("outside-victim");
+        let victim_file = outside.join("victim.lock");
+        fs::write(&victim_file, b"do-not-delete").unwrap();
+
         let store = IsolatedStore::resolve(Some(root.clone())).unwrap();
-        let profile = InstanceProfile::default();
-        let img = fake_play_image();
-        store.ensure_avd_provisioned(&profile, &img).unwrap();
+        let mut profile = InstanceProfile::default();
+        let img = fake_play_image("android-37.0", (37, 0));
+        store.ensure_avd_provisioned(&mut profile, &img).unwrap();
 
-        let avd_dir = store.avd_dir(&profile.id).unwrap();
-        fs::write(avd_dir.join("userdata-qemu.img"), b"keep-me").unwrap();
-        fs::write(avd_dir.join("hardware-qemu.ini.lock"), b"stale").unwrap();
-        store
-            .write_lock(&InstanceLock::new(&profile.id, 999_999, 5620))
-            .unwrap();
+        // Place a symlink *.lock inside isolated AVD pointing outside managed root
+        let evil_lock = store.avd_dir(&profile.id).unwrap().join("escape.lock");
+        symlink(&victim_file, &evil_lock).unwrap();
 
-        let outcome = store
-            .inspect_and_recover_stale_lock(&profile.id, |_pid, _id| false)
+        let err = store.clear_lock_and_avd_stale_locks(&profile.id).unwrap_err();
+        assert!(err.contains("SYMLINK_ESCAPE_REJECTED"), "{err}");
+        assert!(victim_file.exists(), "outside victim file must remain untouched");
+
+        // Also reject symlinked profile.ini
+        let profile_path = store.profile_path(&profile.id).unwrap();
+        fs::remove_file(&profile_path).unwrap();
+        symlink(outside.join("outside-profile.ini"), &profile_path).unwrap();
+        let write_err = store.save_profile(&profile).unwrap_err();
+        assert!(write_err.contains("SYMLINK_ESCAPE_REJECTED"), "{write_err}");
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn operation_mutex_blocks_concurrent_start_and_reclaims_dead_owner() {
+        let root = temp_root("op-mutex");
+        let store = IsolatedStore::resolve(Some(root.clone())).unwrap();
+
+        let guard1 = OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "start", |_| true)
             .unwrap();
-        assert!(matches!(
-            outcome,
-            LockInspection::StaleRecovered {
-                previous_pid: 999_999,
-                removed_files: 2
-            }
-        ));
-        assert!(!store.lock_path(&profile.id).unwrap().exists());
-        assert!(!avd_dir.join("hardware-qemu.ini.lock").exists());
-        assert_eq!(fs::read(avd_dir.join("userdata-qemu.img")).unwrap(), b"keep-me");
+        let err = OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "recover", |_| true)
+            .err()
+            .expect("concurrent operation must be rejected");
+        assert!(err.contains("正在執行中"), "{err}");
+        drop(guard1);
+
+        // After drop, acquiring succeeds again
+        let guard2 = OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "recover", |_| true)
+            .unwrap();
+        drop(guard2);
+
+        // Simulate stale .op.lock owned by dead PID -> reclaimed safely
+        let op_lock = store.instance_dir(DEFAULT_INSTANCE_ID).unwrap().join(".op.lock");
+        fs::write(&op_lock, "owner_pid=999999\nop=start\nepoch=1\n").unwrap();
+        let guard3 =
+            OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "start", |_| false)
+                .unwrap();
+        drop(guard3);
 
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn active_lock_is_preserved_when_managed_pid_is_alive() {
-        let root = temp_root("active-lock");
+    fn corrupt_lock_and_pid_reuse_are_never_treated_as_dead() {
+        let root = temp_root("lock-safety");
         let store = IsolatedStore::resolve(Some(root.clone())).unwrap();
-        let lock = InstanceLock::new(DEFAULT_INSTANCE_ID, 4242, 5622);
+        store.ensure_safe_instance_dir(DEFAULT_INSTANCE_ID).unwrap();
+
+        // Corrupt lock must report UnreadableOrCorrupt, NOT NoLock or StaleDead
+        fs::write(store.lock_path(DEFAULT_INSTANCE_ID).unwrap(), "corrupted=garbage\n").unwrap();
+        let insp = store.inspect_lock(DEFAULT_INSTANCE_ID, |_| None);
+        assert!(matches!(insp, LockInspection::UnreadableOrCorrupt(_)), "{insp:?}");
+
+        // PID reuse (different lstart) must report IdentityConflict
+        let canon_root = store.canonical_data_root().unwrap();
+        let lock = InstanceLock::new(
+            DEFAULT_INSTANCE_ID,
+            canon_root.clone(),
+            canon_root.join("avd/mandroiplayer-isolated-default.avd"),
+            4242,
+            "Mon Dec 22 10:00:00 2026".into(),
+            5620,
+        );
         store.write_lock(&lock).unwrap();
-
-        let outcome = store
-            .inspect_and_recover_stale_lock(DEFAULT_INSTANCE_ID, |pid, id| {
-                pid == 4242 && id == DEFAULT_INSTANCE_ID
+        let reused = store.inspect_lock(DEFAULT_INSTANCE_ID, |pid| {
+            Some(ProcessSnapshot {
+                pid,
+                lstart: "Mon Dec 22 11:59:59 2026".into(),
+                command: "qemu-system-aarch64 -avd mandroiplayer-isolated-default -port 5620".into(),
             })
-            .unwrap();
-        assert_eq!(outcome, LockInspection::ActiveManaged(lock));
+        });
+        assert!(matches!(reused, LockInspection::IdentityConflict { .. }), "{reused:?}");
 
         let _ = fs::remove_dir_all(&root);
     }
