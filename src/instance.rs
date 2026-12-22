@@ -590,7 +590,7 @@ mod tests {
 
     #[test]
     fn rejects_non_isolated_avd_names() {
-        assert!(validate_isolated_avd_id("Medium_Phone_API_37.0").is_err());
+        assert!(validate_isolated_avd_id("Other_User_AVD").is_err());
         assert!(validate_isolated_avd_id("Orbit_35").is_err());
         assert!(validate_isolated_avd_id(ISOLATED_AVD_PREFIX).is_err());
         assert!(validate_isolated_avd_id(DEFAULT_INSTANCE_ID).is_ok());

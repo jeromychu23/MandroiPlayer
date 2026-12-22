@@ -1383,7 +1383,7 @@ mod tests {
             "devices -l",
             "List of devices attached\nemulator-5620 device model:OtherAVD\n",
         );
-        mock.set_resp("-s emulator-5620 emu avd name", "Medium_Phone_API_37.0\nOK");
+        mock.set_resp("-s emulator-5620 emu avd name", "Other_User_AVD\nOK");
 
         let probe = fake_bootable_probe();
         let err = verify_managed_target(
