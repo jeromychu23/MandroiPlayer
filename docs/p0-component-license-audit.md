@@ -13,7 +13,7 @@
 - **查核結果**：**無完整合格組合（P0 未通過，觸發停止條件）**。
 - **處置方式**：依 P0 停止條件保留既有 Rust 原型（`src/main.rs`、`src/engine.rs`，既有單元測試維持全數通過），**不進入 P1**；不自行抽取 GMS、不重包第三方 App、不以事後連網下載或修改需求替代通過條件。
 - **核心結構性阻塞**：
-  1. **開源基礎層（Hypervisor / Emulator 開源原始碼 / QEMU / Cuttlefish / AOSP / ADB）**本身採 Apache-2.0、GPLv2、LGPL-2.1 或 MIT 等開源授權，於遵守各自授權義務（保留 `NOTICE`、GPLv2/LGPL-2.1 對應原始碼義務等）的前提下可免費使用與離線內含；但此層**不含 Google Play 商店與 Google Play 服務（GMS）**。
+  1. **開源基礎層（Hypervisor / Emulator 開源原始碼 / QEMU / Cuttlefish / AOSP / ADB）**本身採 Apache-2.0、GPLv2、LGPL-2.1 或 MIT 等開源授權，於遵守各自授權義務（保留 `NOTICE`、GPLv2/LGPL-2.1 對應原始碼義務等）的前提下可免費使用與離線內含；但此層**不含 Google Play 商店與 Google Play 服務（GMS）**，且整套 macOS ARM64 組合之離線啟停與 ADB 能力尚未驗證。
   2. **專有服務層（Google Play 商店 `com.android.vending` 與 Google Play 服務 `com.google.android.gms`，合稱 GMS）**不屬 AOSP；Google 官方頁面明示 GMS 僅透過與 Google 之授權（*through a license/licence with Google*）提供，而透過 Android SDK 發布之 `google_apis_playstore` ARM64 映像受 `android-sdk-arm-dbt-license`（內含與 `android-sdk-license` 相同之 **§1.1、§3.1、§3.4、§3.5**）拘束，**未授權日常個人遊玩，亦禁止未獲授權之複製與再散佈**（除條款明文例外）。
   3. 目前 Apple Silicon macOS 上**尚未找到任何已證實同時滿足下列全部條件的免費組合**：(a) 免費日常個人遊玩、(b) 合法將引擎、ARM64 系統映像、官方 Google Play 商店與 Google Play Services 及 ADB 打包為單一離線安裝檔、(c) 首次安裝與開機不強制連網啟用或額外下載、(d) 提供公開介面控制啟停與 ADB。
 
@@ -27,13 +27,14 @@
 | --- | --- |
 | **已證實** | 已由官方授權條款、官方儲存庫清單（XML manifest）或官方技術文件原文明確支持且符合該項條件。 |
 | **明確不符** | 官方條款、授權範圍、技術架構或官方平台說明已明確禁止、排除或不滿足該項條件。 |
-| **缺證** | 供應者未公開足夠的官方文件、條款明文、版本資訊或發佈雜湊以證明符合該項條件；在取得可核對官方證據前視為未通過。 |
+| **缺證** | 供應者未公開足夠的官方文件、條款明文、版本資訊或發佈雜湊，或該整套組合尚未實際驗證；在取得可核對證據前視為未通過。 |
+| **不適用** | 該項目因平台不支援（例如僅支援 Windows）或屬底層非獨立執行元件，在 macOS Apple Silicon 上無對應控制能力可言。 |
 
 ### 2.2 自動化驗證範圍與須人工核對項目
 
 - **自動化腳本（`scripts/verify_p0_sources.py`）僅驗證以下範圍**：
-  1. 離線結構比對：逐筆解析本文件「官方封包結構化核對清單」之檔名、版本、位元組大小、雜湊、授權 ID 與官方來源連結，並執行公開隱私防洩漏檢查。
-  2. 連線官方中繼資料核對：下載並解析 Google 官方 SDK XML 清單（`repository2-3.xml`、`sys-img/google_apis_playstore/sys-img2-3.xml`、`sys-img/android/sys-img2-3.xml`）及 Genymotion 官方下載頁卡片結構，核對每筆封包之檔名、版本、大小、雜湊、授權 ID 與綁定關係；核對可存取公開參考頁面之 HTTP 狀態碼與特定引用條文原文是否存在。
+  1. 離線結構與精確欄位比對：逐筆解析 §3 結構化封包清冊與 §4 明細表，按欄位精確比對每個封包之檔名、版本、位元組大小、雜湊、授權 ID、來源清單 URL 與直接封包 URL（拒絕缺列、重複列與任何欄位錯配），並檢查必要來源引用完整性與公開隱私防洩漏。
+  2. 連線必要來源閉環核對：僅針對白名單審核之官方來源發起請求，逐一驗證每個必要來源同時滿足「文件實際引用 + 有效 HTTP 200 回應 + 實際清單／雜湊／上下文條文原文核驗通過」。
   3. **不執行大型二進位下載驗算**：為避免下載數 GB 映像且避免拉取受限二進位，所有 `.zip` / `.dmg` / `.tar.xz` / `.sig` 直接封包連結於腳本中均明確列為「未下載驗證（避免下載大型映像）」。
   4. **不以關鍵詞命中當作法律授權證明**：腳本僅確認引用條文原文是否仍存在於官方頁面，**法律解釋、條款例外適用性與商業授權途徑皆須由人工／法務核對**。
 - **須人工／法務核對清單**：
@@ -41,6 +42,7 @@
   - `android-sdk-arm-dbt-license` **§4.7** 原文針對 x86 主機執行 Arm Limited ISA 可執行檔之條文，在原生 Apple Silicon ARM64 主機上之法律適用性。
   - Google GMS 官方公開頁面未載明之具體授權合約名稱、是否僅有單一簽約途徑、個人開發者可否申請與授權費用。
   - BlueStacks 條款與 Genymotion 條款中「經權利人事先同意／書面許可」與「適用法律明示允許範圍」等例外之實際可行性。
+  - Genymotion 免費版（Personal Use）禁用 `gmtool full commands` 後實際保留之 CLI 子指令邊界。
   - 官網對自動化存取回傳 HTTP 403 之供應者（如 LDPlayer）需由人工以瀏覽器確認現行平台支援與條款。
 
 ### 2.3 開源元件個別授權 vs. 專有 GMS 授權（依 SDK §3 精確區分）
@@ -54,7 +56,7 @@
 
 ## 3. 官方封包結構化核對清單（單一核對基準）
 
-> 下表收錄所有具備官方公開清單或官方下載頁雜湊之封包，供 `scripts/verify_p0_sources.py` 逐筆綁定驗證**封包代號、檔名、版本、位元組大小、雜湊、授權 ID 與官方來源連結**。  
+> 下表收錄所有具備官方公開清單或官方下載頁雜湊之封包，供 `scripts/verify_p0_sources.py` 與 §4 明細表逐筆精確比對**封包代號、檔名、版本、位元組大小、雜湊、授權 ID 與官方來源連結**。  
 > **三方版本關係明確分列**：
 > - **原型階段實測參考映像**：API `37.0` rev `7`（原型階段參考版本；現行官方 XML 清單已推進至 rev `8`，清單中不再保留 rev `7` 封包與官方雜湊，故不列於下表現行清單核對列，另於 §4.1 單獨註記）。
 > - **現行官方 XML 清單**：下表 `android-35` rev `9`、`android-37.0` rev `8`、`android-37.2` rev `8`、`android-35;default` rev `2`、`emulator` `37.3.10`、`platform-tools` `37.0.3`、`cmdline-tools;latest` `24.0`。
@@ -97,16 +99,16 @@
 
 ### 4.2 候選 B：開源虛擬化元件（QEMU / Cuttlefish / Apple Virtualization.framework 分列）+ AOSP ARM64 + AOSP ADB
 
-#### 候選 B 總評：**明確不符（缺少合法 Google Play / GMS 來源，觸發 P0 阻塞）**
-- 以下將三種底層虛擬化 backend、AOSP 映像、AOSP ADB 與 GMS 缺口**各自獨立列示**。開源基礎層具備可行授權，但 AOSP 不含 Google Play 商店與 Google Play Services，在未獲 Google 授權前無法合法納入。
+#### 候選 B 總評：**明確不符（缺少合法 Google Play / GMS 來源，且整套 macOS ARM64 組合啟停與 ADB 缺證）**
+- 以下將三種底層虛擬化 backend、AOSP 映像、AOSP ADB 與 GMS 缺口**各自獨立列示**，並**明確區分「各 backend 自身的公開控制介面」與「整套 macOS ARM64 組合實際能否離線啟停及使用 ADB」**：在 P0 階段未建置亦未實測這組 macOS ARM64 組合，故整套組合之離線啟停與 ADB 能力均誠實標示為 **缺證**。
 
-| 元件 | 版本 | 供應者與官方來源 URL | 官方雜湊（Hash）與對應對象 | 適用條款、例外與官方連結 | 費用與義務 | 免費日常遊玩 | 單包離線內含（重散佈／打包） | 強制首次連網啟用 | 公開啟停（CLI）與 ADB 能力 |
+| 元件 | 版本 | 供應者與官方來源 URL | 官方雜湊（Hash）與對應對象 | 適用條款、例外與官方連結 | 費用與義務 | 免費日常遊玩 | 單包離線內含（重散佈／打包） | 強制首次連網啟用 | Backend 公開介面 vs. 整套 macOS ARM64 離線啟停與 ADB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Backend B1：QEMU（含 Apple HVF）** | `11.2.0`（最新穩定原始碼） | QEMU Project；下載頁：[qemu.org/download](https://www.qemu.org/download/)；封包：`https://download.qemu.org/qemu-11.2.0.tar.xz`（未下載驗證） | **缺證**（官方未發佈獨立 `SHA256SUMS`，改以 PGP 簽章檔 `https://download.qemu.org/qemu-11.2.0.tar.xz.sig` 驗證 `qemu-11.2.0.tar.xz`，未下載驗證） | GPLv2 為主，部分模組採 LGPL-2.1 / BSD / MIT（[QEMU License](https://www.qemu.org/license/)） | 免費；散佈二進位須履行 GPLv2 / LGPL-2.1 對應原始碼提供義務與完整授權宣告 | **已證實**（GPLv2 / LGPL-2.1 不限制個人使用用途） | **已證實**（遵守 GPLv2 / LGPL-2.1 原始碼義務下允許離線內含） | **已證實**（無連網啟用依賴） | **已證實**（完整 CLI 與 QMP 公開生命週期控制介面） |
-| **Backend B2：Android Cuttlefish** | `main`（主線原始碼；無官方 macOS arm64 預編譯發佈版） | Google / AOSP；文件：[Cuttlefish Docs](https://source.android.com/docs/devices/cuttlefish)；原始碼：[google/android-cuttlefish](https://github.com/google/android-cuttlefish) | **缺證**（官方未發佈 macOS arm64 獨立預編譯封包與雜湊） | Apache-2.0（AOSP 主體）與 MIT（部分 host installer 工具，見官方儲存庫 `LICENSE`） | 免費；須保留著作權聲明、授權條文與 `NOTICE`；官方主線以 Linux 為主，macOS 移植與長期維護成本須另行承擔 | **已證實**（Apache-2.0 / MIT 不限制個人用途） | **已證實**（開源授權允許離線內含，唯需自行建置與維護 macOS 目標） | **已證實**（不強制連網） | **已證實**（提供 `launch_cvd` / `stop_cvd` 與 ADB 支援） |
-| **Backend B3：Apple Virtualization.framework** | 隨宿主 macOS 版本內建 | Apple Inc.；官方文件：[Apple Virtualization](https://developer.apple.com/documentation/virtualization) | **不適用**（macOS 系統內建框架，無獨立散佈檔案或雜湊） | Apple macOS / Xcode SDK 條款；使用 `com.apple.security.virtualization` entitlement 須符合 macOS 程式碼簽章規範 | 框架本身免費；若需簽章／公證散佈涉及 Apple Developer Program 規定與費用，且須另行提供 Android guest 核心與虛擬裝置驅動 | **已證實**（宿主系統原生框架可供本機執行） | **已證實**（宿主 macOS 內建，無需重包框架本體） | **已證實**（完全離線可用） | **已證實**（公開 Swift / Obj-C API；需自行實作 VM 啟停封裝與 ADB 通道） |
-| **ARM64 系統映像：AOSP（純開源，不含 GMS）** | 自建 AOSP；或現行清單純 AOSP 預編譯 `35-r02`（`system-images;android-35;default;arm64-v8a`） | AOSP：[AOSP Licenses](https://source.android.com/docs/setup/contribute/licenses)；預編譯清單：[sys-img/android/sys-img2-3.xml](https://dl.google.com/android/repository/sys-img/android/sys-img2-3.xml) | 自建 AOSP 依建置產物計算；Google 預編譯檔 `SHA-1: 2026a06409db630b56711afdbffb457c1dbaed49`（對象：`arm64-v8a-35_r02.zip`，`769,099,654` bytes，未下載驗證） | 自建純 AOSP：Apache-2.0（使用者空間）+ GPLv2（Linux kernel）。註：直接取用 Google 預編譯封包掛載 `android-sdk-license`（仍須區分 §3.5 開源範圍） | 免費；自建 AOSP 須履行 Apache-2.0 `NOTICE` 與 Linux kernel GPLv2 原始碼義務 | **已證實**（僅限自建純 AOSP；Google 預編譯 SDK 封包則受 §3.1 限制） | **已證實**（僅限自建純 AOSP 並履行開源義務） | **已證實**（純 AOSP 可離線冷開機） | **已證實**（標準 `adbd` 支援） |
-| **ADB：AOSP `adb`（自開源建置）** | 對應 AOSP 主線原始碼版本 | AOSP：[packages/modules/adb](https://android.googlesource.com/platform/packages/modules/adb/) | **缺證**（自原始碼建置無單一跨版本固定發佈雜湊） | Apache-2.0（[AOSP Licenses](https://source.android.com/docs/setup/contribute/licenses)） | 免費；保留著作權聲明與 `NOTICE` | **已證實** | **已證實** | **已證實** | **已證實** |
+| **Backend B1：QEMU（含 Apple HVF）** | `11.2.0`（最新穩定原始碼） | QEMU Project；下載頁：[qemu.org/download](https://www.qemu.org/download/)；封包：`https://download.qemu.org/qemu-11.2.0.tar.xz`（未下載驗證） | **缺證**（官方未發佈獨立 `SHA256SUMS`，改以 PGP 簽章檔 `https://download.qemu.org/qemu-11.2.0.tar.xz.sig` 驗證 `qemu-11.2.0.tar.xz`，未下載驗證） | GPLv2 為主，部分模組採 LGPL-2.1 / BSD / MIT（[QEMU License](https://www.qemu.org/license/)） | 免費；散佈二進位須履行 GPLv2 / LGPL-2.1 對應原始碼提供義務與完整授權宣告 | **已證實**（GPLv2 / LGPL-2.1 不限制個人使用用途） | **已證實**（遵守 GPLv2 / LGPL-2.1 原始碼義務下允許離線內含） | **缺證**（QEMU 本體不強制連網，但整套 macOS ARM64 Android 組合未實測離線啟動） | **缺證**（Backend 公開介面已證實：QEMU 具 CLI / QMP；但整套 macOS ARM64 Android 組合之離線啟停與 ADB 整合未實測驗證） |
+| **Backend B2：Android Cuttlefish** | `main`（主線原始碼；無官方 macOS arm64 預編譯發佈版） | Google / AOSP；文件：[Cuttlefish Docs](https://source.android.com/docs/devices/cuttlefish)；原始碼：[google/android-cuttlefish](https://github.com/google/android-cuttlefish) | **缺證**（官方未發佈 macOS arm64 獨立預編譯封包與雜湊） | Apache-2.0（AOSP 主體）與 MIT（部分 host installer 工具，見官方儲存庫 `LICENSE`） | 免費；須保留著作權聲明、授權條文與 `NOTICE`；官方主線以 Linux 為主，macOS 移植與長期維護成本須另行承擔 | **已證實**（Apache-2.0 / MIT 不限制個人用途） | **已證實**（開源授權允許離線內含，唯需自行建置與維護 macOS 目標） | **缺證**（官方未提供 macOS arm64 預編譯發佈版，整套組合離線冷開機未驗證） | **缺證**（Backend 公開介面：官方 Linux 主線記載 `launch_cvd` / `stop_cvd` 與 ADB；但 macOS ARM64 整套組合之離線啟停與 ADB 未實測驗證） |
+| **Backend B3：Apple Virtualization.framework** | 隨宿主 macOS 版本內建 | Apple Inc.；官方文件：[Apple Virtualization](https://developer.apple.com/documentation/virtualization) | **不適用**（macOS 系統內建框架，無獨立散佈檔案或雜湊） | Apple macOS / Xcode SDK 條款；使用 `com.apple.security.virtualization` entitlement 須符合 macOS 程式碼簽章規範 | 框架本身免費；若需簽章／公證散佈涉及 Apple Developer Program 規定與費用，且須另行提供 Android guest 核心與虛擬裝置驅動 | **已證實**（宿主系統原生框架可供本機執行） | **已證實**（宿主 macOS 內建，無需重包框架本體） | **缺證**（框架本身無連網依賴，但整套 Android guest 離線啟動未建置驗證） | **缺證**（Backend 公開介面已證實：提供公開 Swift / Obj-C API；但尚未實作或驗證 Android guest 啟停封裝與 ADB 通道） |
+| **ARM64 系統映像：AOSP（純開源，不含 GMS）** | 現行清單：`35-r02`（`system-images;android-35;default;arm64-v8a`）；或自建純 AOSP | AOSP：[AOSP Licenses](https://source.android.com/docs/setup/contribute/licenses)；預編譯清單：[sys-img/android/sys-img2-3.xml](https://dl.google.com/android/repository/sys-img/android/sys-img2-3.xml)；封包：`https://dl.google.com/android/repository/sys-img/android/arm64-v8a-35_r02.zip`（未下載驗證） | `SHA-1: 2026a06409db630b56711afdbffb457c1dbaed49`（對象：`arm64-v8a-35_r02.zip`，`769,099,654` bytes）；自建 AOSP 則依建置產物計算 | 自建純 AOSP：Apache-2.0（使用者空間）+ GPLv2（Linux kernel）。Google 預編譯封包掛載 `android-sdk-license`（仍須區分 §3.5 開源範圍） | 免費；自建 AOSP 須履行 Apache-2.0 `NOTICE` 與 Linux kernel GPLv2 原始碼義務 | **已證實**（僅限自建純 AOSP；Google 預編譯 SDK 封包則受 §3.1 限制） | **已證實**（僅限自建純 AOSP 並履行開源義務） | **缺證**（未於 P0 實測自建純 AOSP 搭配上述 backend 之 macOS ARM64 離線開機） | **缺證**（AOSP 含標準 `adbd`，但整套 macOS ARM64 組合未驗證離線啟停與 ADB） |
+| **ADB：AOSP `adb`（自開源建置）** | 對應 AOSP 主線原始碼版本 | AOSP：[packages/modules/adb](https://android.googlesource.com/platform/packages/modules/adb/) | **缺證**（自原始碼建置無單一跨版本固定發佈雜湊） | Apache-2.0（[AOSP Licenses](https://source.android.com/docs/setup/contribute/licenses)） | 免費；保留著作權聲明與 `NOTICE` | **已證實** | **已證實** | **已證實**（CLI 工具本體無連網啟用依賴） | **已證實**（標準 ADB 客戶端介面；整套 VM 連線仍視組合驗證而定） |
 | **Google Play 商店與 Google Play Services（GMS 缺口）** | **無合法開源版本** | Google LLC；官方說明：[Android GMS (IE)](https://www.android.com/intl/en_ie/gms/)、[Android GMS](https://www.android.com/gms/) | **無**（非開源，無公開合法可內含封包） | 專有閉源；官方頁面明載 GMS 不屬 AOSP，須另獲 Google 授權（未確立唯一合約途徑，具體合約條件**缺證**） | 無法自開源管道取得免費合法授權；嚴禁自行抽取 GMS 或以非官方套件替代 | **明確不符**（AOSP 不含 GMS 且無公開授權來源） | **明確不符**（無 GMS 合法再散佈權） | **明確不符**（缺少合法元件本體） | **不適用**（缺少元件本體） |
 
 ---
@@ -114,57 +116,60 @@
 ### 4.3 候選 C：BlueStacks（分列 BlueStacks Air 與 BlueStacks Desktop）
 
 #### 候選 C 總評：**明確不符（觸發 P0 阻塞）**
-- 依據 [BlueStacks Terms of Use](https://www.bluestacks.com/terms-and-privacy.html)，服務僅限使用者本人內部、個人、非商業使用（*for your own internal, personal, non-commercial use*），且明文禁止就非屬使用者自有之內容進行複製、重製、修改、散佈、授權或逆向工程——**保留條款明文例外：「取得該內容權利人事先同意（without the prior consent of the owner of that Content）」及「屬使用者自有內容」**。在未取得 BlueStacks 事前書面同意前，不可合法納入自製單一離線安裝包。
+- **使用費用與重散布權利嚴格分開判斷**：
+  - **使用費用**：[BlueStacks Air 官方 FAQ](https://www.bluestacks.com/mac) 明確載明 *「Is BlueStacks Air Free for Mac users? Yes, it's completely free.」*，證實原版 BlueStacks Air 供 Mac 使用者免費使用。
+  - **重散布權利**：依據 [BlueStacks Terms of Use](https://www.bluestacks.com/terms-and-privacy.html)，服務僅限使用者本人內部、個人、非商業使用（*for your own internal, personal, non-commercial use*），且明文禁止就非屬使用者自有之內容進行複製、重製、修改、散佈、授權或逆向工程——**保留條款明文例外：「取得該內容權利人事先同意（without the prior consent of the owner of that Content）」及「屬使用者自有內容」**。在未取得 BlueStacks 事前同意前，不可合法納入自製單一離線安裝包。
 - **BlueStacks Air** 與 **BlueStacks Desktop** 為兩套獨立產品線，功能、Android 版本與 ADB 記載各自不同，不可混用，以下分列核對：
 
-| 候選產品 | 版本與官方來源 URL | 官方雜湊（Hash）與對應對象 | 適用條款與明文例外 | 費用與義務（免費資格） | 免費日常遊玩 | 單包離線內含（散布限制） | 首次啟用與離線能力 | 公開啟停（CLI）與 ADB 能力 |
+| 候選產品 | 版本與官方來源 URL | 官方雜湊（Hash）與對應對象 | 適用條款與明文例外 | 費用與義務（使用費用依據） | 免費日常遊玩（使用費用） | 單包離線內含（重散布權利） | 首次啟用與離線能力 | 公開啟停（CLI）與 ADB 能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **候選 C1：BlueStacks Air（macOS Apple Silicon）** | 滾動發佈（官網未列固定版號與獨立元件版本表）；官方說明：[BlueStacks Air on Mac](https://support.bluestacks.com/hc/en-us/articles/32272892398093-How-to-install-and-play-games-with-BlueStacks-Air-on-Mac) | **缺證**（官網與支援文件未公開 `.pkg` 安裝檔之 SHA-256 / SHA-1 雜湊） | [BlueStacks Terms of Use](https://www.bluestacks.com/terms-and-privacy.html)：限個人非商業自用；禁止複製、修改、散佈、授權或逆向工程非自有內容（**明文例外**：取得內容所有者事前同意、或屬使用者自有內容） | 官方支援文件記載透過官網免費下載 `.pkg` 安裝並從內建 Store 下載遊戲；須遵守 Terms 之個人非商業與反逆向條款 | **已證實**（針對使用者自行安裝原版 BlueStacks Air 作個人非商業遊玩；不含第三方重包） | **明確不符**（除獲 BlueStacks 事前同意例外外，條款禁止複製與散佈軟體） | **缺證**（官方文件未載明安裝後首次冷開機是否完全免連網，且遊戲取得步驟經由線上 Store） | **缺證**（官方 BlueStacks Air 支援頁未記載 ADB 啟用方式或公開 CLI 啟停介面） |
-| **候選 C2：BlueStacks Desktop（macOS）** | Android 16 桌面環境（具體軟體版號未列）；官方說明：[BlueStacks Desktop on Mac](https://support.bluestacks.com/hc/en-us/articles/50334359047949-BlueStacks-Desktop-on-Mac) | **缺證**（官方支援頁未公開安裝檔 SHA-256 / SHA-1 雜湊） | 同上 [BlueStacks Terms of Use](https://www.bluestacks.com/terms-and-privacy.html)（保留「內容所有者事前同意」與「自有內容」例外） | 官方 Desktop 頁未載明完整長期免費資格與收費條款細則，免費資格細節標示為**缺證** | **缺證**（該頁聚焦 Android 16 多視窗與 AI agent 工作流，未載明免費日常遊戲授權細節） | **明確不符**（除獲事前同意例外外，Terms 禁止複製與再散佈） | **缺證**（官方頁未承諾完全離線安裝與首次冷開機） | **缺證**（**ADB 能力已證實**：官方頁明載 *「ADB (Android Debug Bridge) is disabled by default. If your workflow requires ADB, you can enable it in the available settings」*；但**公開 CLI 生命週期啟停介面缺證**） |
+| **候選 C1：BlueStacks Air（macOS Apple Silicon）** | 滾動發佈（官網未列固定版號與獨立元件版本表）；官方來源：[BlueStacks Air 官方 FAQ](https://www.bluestacks.com/mac)、[BlueStacks Air on Mac](https://support.bluestacks.com/hc/en-us/articles/32272892398093-How-to-install-and-play-games-with-BlueStacks-Air-on-Mac) | **缺證**（官網與支援文件未公開 `.pkg` 安裝檔之 SHA-256 / SHA-1 雜湊） | [BlueStacks Terms of Use](https://www.bluestacks.com/terms-and-privacy.html)：限個人非商業自用；禁止複製、修改、散佈、授權或逆向工程非自有內容（**明文例外**：取得內容所有者事前同意、或屬使用者自有內容） | 依 [BlueStacks Air 官方 FAQ](https://www.bluestacks.com/mac) 明載對 Mac 使用者完全免費（*「Is BlueStacks Air Free for Mac users? Yes, it's completely free.」*）；須遵守 Terms 個人非商業與反逆向條款 | **已證實**（使用費用：依官方 FAQ 明確免費供 Mac 個人使用） | **明確不符**（重散布權利：除獲內容所有者事前同意例外外，Terms 禁止複製、散佈與授權軟體，不可重包離線散佈） | **缺證**（官方文件未載明安裝後首次冷開機是否完全免連網，且遊戲取得步驟經由線上 Store） | **缺證**（官方 BlueStacks Air FAQ 與支援頁未記載 ADB 啟用方式或公開 CLI 啟停介面） |
+| **候選 C2：BlueStacks Desktop（macOS）** | Android 16 桌面環境（具體軟體版號未列）；官方說明：[BlueStacks Desktop on Mac](https://support.bluestacks.com/hc/en-us/articles/50334359047949-BlueStacks-Desktop-on-Mac) | **缺證**（官方支援頁未公開安裝檔 SHA-256 / SHA-1 雜湊） | 同上 [BlueStacks Terms of Use](https://www.bluestacks.com/terms-and-privacy.html)（保留「內容所有者事前同意」與「自有內容」例外） | 官方 Desktop 支援頁未載明收費或長期免費規格，使用費用標示為**缺證** | **缺證**（該頁聚焦 Android 16 多視窗與 AI agent 工作流，未載明免費日常遊戲授權細節） | **明確不符**（除獲事前同意例外外，Terms 禁止複製與再散佈） | **缺證**（官方頁未承諾完全離線安裝與首次冷開機） | **缺證**（**ADB 能力已證實**：官方頁明載 *「ADB (Android Debug Bridge) is disabled by default. If your workflow requires ADB, you can enable it in the available settings」*；但**公開 CLI 生命週期啟停介面缺證**） |
 
 ---
 
 ### 4.4 候選 D：Genymotion Desktop（macOS Apple Silicon）
 
 #### 候選 D 總評：**明確不符（觸發 P0 阻塞）**
-- **首次啟用**與**已啟用後 15 天離線複驗**屬兩項獨立事實，以下分別引用各自官方文件核實：
-  1. **首次啟用強制連網登入**：依 [Genymotion Quickstart — Sign in](https://docs.genymotion.com/quickstart/desktop_install/#sign-in)，原文載明 *「At first start, Genymotion Desktop will require you to log in」*，且須線上登入並下載虛擬裝置映像。
-  2. **15 天離線複驗（獨立於首次啟用）**：依 [Genymotion License Guide](https://docs.genymotion.com/usage/desktop/license_registration/)，原文載明 *「Genymotion Desktop automatically connects to your user account to check the validity of the license key. If you are off-line, you need to connect it to the Internet after 15 days.」*（此條文僅證實已啟用後之 15 天週期性連網複驗，不單獨作為首次啟用依據）。
-  3. **預設不含 Google Play / GMS**：依 [Genymotion Open GApps 文件](https://docs.genymotion.com/features/opengapps/)，原文載明 *「for Intellectual Property reasons, Google Apps (Gmail, Drive, Calendar...) and Google Play services are not included in Genymotion virtual devices by default」*，需另行下載刷入第三方 Open GApps。
+- **首次啟用**、**授權金鑰 15 天離線複驗**與**免費版 CLI 限制**分別依各自官方文件核實：
+  1. **首次啟用強制連網登入**：依 [Genymotion Quickstart — Sign in](https://docs.genymotion.com/quickstart/desktop_install/#sign-in)，原文載明 *「At first start, Genymotion Desktop will require you to log in」*，且須透過帳號下載虛擬裝置映像。
+  2. **15 天離線複驗（限授權金鑰情境）**：依 [Genymotion License Guide](https://docs.genymotion.com/usage/desktop/license_registration/)，原文載明 *「Genymotion Desktop automatically connects to your user account to check the validity of the license key. If you are off-line, you need to connect it to the Internet after 15 days.」*——此條文**明確限定於授權金鑰（license key）驗證情境**，不單獨證明首次啟用條件，亦不泛化至所有模式。
+  3. **免費版未含完整 GMTool 指令**：依 [Genymotion 下載頁 Personal Use - Free](https://www.genymotion.com/product-desktop/download/)，原文明載 *「The following features are not available in personal use mode: ... gmtool full commands」*；因此免費版之公開 CLI 啟停與完整自動化能力標示為 **缺證**。
+  4. **預設不含 Google Play / GMS**：依 [Genymotion Open GApps 文件](https://docs.genymotion.com/features/opengapps/)，原文載明 *「for Intellectual Property reasons, Google Apps (Gmail, Drive, Calendar...) and Google Play services are not included in Genymotion virtual devices by default」*，需另行下載刷入第三方 Open GApps。
 
-| 元件 | 版本 | 供應者與官方來源 URL | 官方雜湊（Hash）與對應對象 | 適用條款、例外與官方連結 | 費用與義務（個人免費資格） | 免費日常遊玩 | 單包離線內含（散布限制） | 首次啟用與離線複驗 | 公開啟停（CLI）與 ADB 能力 |
+| 元件 | 版本 | 供應者與官方來源 URL | 官方雜湊（Hash）與對應對象 | 適用條款、例外與官方連結 | 費用與義務（個人免費資格） | 免費日常遊玩（使用費用） | 單包離線內含（重散布權利） | 首次啟用與離線複驗 | 公開啟停（CLI）與 ADB 能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **引擎與管理器：Genymotion Desktop（macOS）** | `3.12.0`（註：官方快速入門註明 Apple Silicon 須啟用 Rosetta） | Genymobile SAS；下載頁：[Genymotion Download](https://www.genymotion.com/product-desktop/download/)；封包：`https://dl.genymotion.com/releases/genymotion-3.12.0/genymotion-3.12.0.dmg`（未下載驗證） | `SHA-256: 994c24a56cd66dfd78e142a16f26cabf600c30efe831fd7f1415d78c9977cd42`（對象：官方下載頁 macOS 卡片之 `genymotion-3.12.0.dmg`） | [Genymotion Terms and Conditions](https://www.genymotion.com/legal-terms-and-conditions/)：保留所有未明示授予之權利；禁止複製、反編譯、逆向工程與未經授權共用帳號（**明文例外**：*「except to the extent expressly permitted by applicable law, without Genymobile's prior written consent」*） | 官方 [Quickstart](https://docs.genymotion.com/quickstart/desktop_install/) 記載提供 *Personal use* 免費版（功能受限、無技術支援）；詳盡個人版授權條款邊界標示須人工核對 | **缺證**（Personal Use 免費版限個人非商業用途且功能受限，商業／第三方打包不適用，條款長期免費保證缺證） | **明確不符**（除適用法律明示允許或經 Genymobile 事前書面同意外，禁止複製與再散佈） | **明確不符**（1. 首次啟用依 [Quickstart #sign-in](https://docs.genymotion.com/quickstart/desktop_install/#sign-in) 強制登入帳號；2. 離線使用依 [License Guide](https://docs.genymotion.com/usage/desktop/license_registration/) 每 15 天須重新連網驗證） | **已證實**（官方 [GMTool 文件](https://docs.genymotion.com/tools/desktop/gmtool/) 提供 `gmtool admin start/stop` 與 ADB serial 支援；Personal Use 對部分進階命令之可用性標註**缺證**） |
-| **Android 系統映像 + Google Play / GMS** | 經帳號線上目錄下載 OVA + 第三方 Open GApps | Genymobile SAS（OS 映像）；Open GApps（第三方）；文件：[Genymotion Open GApps](https://docs.genymotion.com/features/opengapps/) | **缺證**（無靜態離線映像與合法 GMS 封包雜湊） | 官方明確排除內建 Google Apps 與 Google Play Services（*for Intellectual Property reasons... not included by default*），安裝 Open GApps 聲明 `USE AT YOUR OWN RISK!` | 免費但明確免責；Open GApps 非 Google 官方授權之 GMS 散佈管道 | **明確不符**（無官方授權 GMS 來源） | **明確不符**（預設不含 GMS，且嚴禁以非官方 Open GApps 或事後下載替代） | **明確不符**（建立裝置下載 OVA 映像與安裝 Open GApps 均依賴網路） | **已證實**（裝置啟動後支援 ADB） |
+| **引擎與管理器：Genymotion Desktop（macOS）** | `3.12.0`（註：官方快速入門註明 Apple Silicon 須啟用 Rosetta） | Genymobile SAS；下載頁：[Genymotion Download](https://www.genymotion.com/product-desktop/download/)；封包：`https://dl.genymotion.com/releases/genymotion-3.12.0/genymotion-3.12.0.dmg`（未下載驗證） | `SHA-256: 994c24a56cd66dfd78e142a16f26cabf600c30efe831fd7f1415d78c9977cd42`（對象：`genymotion-3.12.0.dmg`，來自官方下載頁 macOS 卡片） | [Genymotion Terms and Conditions](https://www.genymotion.com/legal-terms-and-conditions/)：保留所有未明示授予之權利；禁止複製、反編譯、逆向工程與未經授權共用帳號（**明文例外**：*「except to the extent expressly permitted by applicable law, without Genymobile's prior written consent」*） | 官方 [Genymotion Download](https://www.genymotion.com/product-desktop/download/) 與 [Quickstart](https://docs.genymotion.com/quickstart/desktop_install/) 記載提供 *Personal Use - Free*（個人非商業免費版，無技術支援且停用多項功能，含 `gmtool full commands`） | **缺證**（Personal Use 免費版限個人非商業用途且功能受限，條款長期免費存續與細則須人工核對） | **明確不符**（除適用法律明示允許或經 Genymobile 事前書面同意外，禁止複製與再散佈） | **明確不符**（1. 首次啟用依 [Quickstart #sign-in](https://docs.genymotion.com/quickstart/desktop_install/#sign-in) 強制登入帳號；2. [License Guide](https://docs.genymotion.com/usage/desktop/license_registration/) 另有**限授權金鑰情境**之 15 天離線複驗要求） | **缺證**（[GMTool 文件](https://docs.genymotion.com/tools/desktop/gmtool/)雖列 `gmtool admin start/stop` 與 ADB serial，但 [下載頁](https://www.genymotion.com/product-desktop/download/)明載免費版禁用 `gmtool full commands`，官方未逐項列明免費版保留之啟停子指令） |
+| **Android 系統映像 + Google Play / GMS** | 經帳號線上目錄下載 OVA + 第三方 Open GApps | Genymobile SAS（OS 映像）；Open GApps（第三方）；文件：[Genymotion Open GApps](https://docs.genymotion.com/features/opengapps/) | **缺證**（無靜態離線映像與合法 GMS 封包雜湊） | 官方明確排除內建 Google Apps 與 Google Play Services（*for Intellectual Property reasons... not included by default*），安裝 Open GApps 聲明 `USE AT YOUR OWN RISK!` | 免費但明確免責；Open GApps 非 Google 官方授權之 GMS 散佈管道 | **明確不符**（無官方授權 GMS 來源） | **明確不符**（預設不含 GMS，且嚴禁以非官方 Open GApps 或事後下載替代） | **明確不符**（建立裝置下載 OVA 映像與安裝 Open GApps 均依賴網路） | **缺證**（免費版未驗證搭配整套啟停與 ADB 流程） |
 
 ---
 
 ### 4.5 候選 E：其他市面方案逐一獨立核對（MuMuPlayer Pro / Google Play Games on PC / NoxPlayer / LDPlayer）
 
-> 以下四款產品**各自獨立核實**首次啟用、離線能力、免費資格、散布限制、控制能力（CLI/ADB）與條款例外；**缺乏官方直接頁面依據者一律誠實標示為「缺證」**，不以二手媒體或社群說法代替官方依據。
+> 以下四款產品**各自獨立核實**平台相容性、使用費用、重散布權利、首次啟用與離線能力、以及 macOS 控制能力（CLI/ADB）。僅支援 Windows 之產品**明確分開標示「平台不符（僅支援 Windows）」與「macOS 控制能力：不適用」**；缺乏官方直接頁面依據者一律誠實標示為 **缺證**。
 
-| 候選產品 | 供應者與官方來源 URL | 版本與官方雜湊 | 適用條款與例外 | 免費資格（免費日常遊玩） | 散布限制（單包離線內含） | 首次啟用與離線能力 | 公開啟停（CLI）與 ADB 能力 |
+| 候選產品 | 供應者與官方來源 URL | 版本與官方雜湊 | 適用條款與例外 | 平台與使用費用（免費日常遊玩） | 重散布權利（單包離線內含） | 首次啟用與離線能力 | macOS 公開啟停（CLI）與 ADB 能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **E1：MuMuPlayer Pro（macOS）** | NetEase；官網：[mumuplayer.com](https://www.mumuplayer.com/)、macOS 支援：[mumuplayer.com/help/mac](https://www.mumuplayer.com/help/mac/)、條款：[Terms of Use](https://www.mumuplayer.com/terms-of-use.html) | 滾動發佈；官方公開雜湊：**缺證** | [Terms of Use §3.2](https://www.mumuplayer.com/terms-of-use.html) 禁止 `(5) adapt, modify, translate, arrange, distribute, create derivative works, reverse engineer...` 與 `(6) duplicate, copy, rent, lease, sell, sublicense, assign, or transfer`（**明文例外**：限條款明示允許之單一副本下載與授權使用範圍）；§10.2 規範會員訂閱 | **明確不符**（商業會員訂閱制，條款 §10.2 明列訂閱／會員付費機制，不符免費前提；具體 macOS 方案金額與試用規則於條款原文外，細節屬**缺證**） | **明確不符**（Terms §3.2(5)-(6) 禁止複製、散佈與轉授權；且計畫明禁移植付費元件） | **缺證**（公開 Terms 與支援總覽頁未載明完整斷網冷開機與首次啟用離線保證） | **缺證**（公開條款與支援總覽頁未提供授權第三方離線打包控制之公開 CLI 規格） |
-| **E2：Google Play Games on PC** | Google LLC；官網：[play.google.com/googleplaygames](https://play.google.com/googleplaygames)、安裝說明：[Google Play Help #11358888](https://support.google.com/googleplay/answer/11358888) | 僅 Windows 發行；macOS 版本與雜湊：**不適用** | Google 專有服務條款；官方安裝說明首句即指明 *「On your Windows computer, go to play.google.com/googleplaygames」*（無 macOS / Apple Silicon 支援記載） | **明確不符**（不支援 macOS Apple Silicon 平台） | **明確不符**（無 macOS 版本，亦無公開重包再散佈授權） | **明確不符**（官方安裝流程仰賴 Windows 線上安裝程式與帳號登入） | **明確不符**（非公開 macOS 本機 VM runtime / 無 macOS CLI 與 ADB 控制規格） |
+| **E1：MuMuPlayer Pro（macOS）** | NetEase；官網：[mumuplayer.com](https://www.mumuplayer.com/)、macOS 支援：[mumuplayer.com/help/mac](https://www.mumuplayer.com/help/mac/)、試用說明：[Mac 試用與會員說明](https://www.mumuplayer.com/help/mac/free-trial-and-membership.html)、條款：[Terms of Use](https://www.mumuplayer.com/terms-of-use.html) | 滾動發佈；官方公開雜湊：**缺證** | [Terms of Use §3.2](https://www.mumuplayer.com/terms-of-use.html) 禁止 `(5) adapt, modify, translate, arrange, distribute, create derivative works, reverse engineer...` 與 `(6) duplicate, copy, rent, lease, sell, sublicense, assign, or transfer`（**明文例外**：限條款明示允許之單一副本下載與授權使用範圍）；**附錄 B（Addendum B）§2.2** 規範 macOS 付費會員要求 | **明確不符**（使用費用：依 [Terms 附錄 B §2.2](https://www.mumuplayer.com/terms-of-use.html) 原文 *「A membership is required in order to use the MuMuPlayer Mobile and MuMuPlayer for macOS」*，並依 [Mac 試用說明](https://www.mumuplayer.com/help/mac/free-trial-and-membership.html) 僅提供 7 天首次免費試用，試用後須付費購買會員方能繼續使用） | **明確不符**（重散布權利：Terms §3.2(5)-(6) 禁止複製、散佈與轉授權；且專案禁止移植付費元件） | **明確不符**（依 [Mac 試用說明](https://www.mumuplayer.com/help/mac/free-trial-and-membership.html) 第 1 步，首次使用須註冊並以信箱驗證碼或 Google 帳號登入啟用試用／會員） | **缺證**（公開條款與支援頁未提供授權第三方離線打包控制之公開 CLI / ADB 規格） |
+| **E2：Google Play Games on PC** | Google LLC；官網：[play.google.com/googleplaygames](https://play.google.com/googleplaygames)、安裝說明：[Google Play Help #11358888](https://support.google.com/googleplay/answer/11358888) | 僅 Windows 發行；macOS 版本與雜湊：**不適用** | Google 專有服務條款；官方安裝說明明確指明 *「On your Windows computer, go to play.google.com/googleplaygames」* | **平台不符（僅支援 Windows）**；無 macOS Apple Silicon 版本 | **明確不符**（無 macOS 版本，亦無公開重包再散佈授權） | **不適用**（僅支援 Windows，且 Windows 版為線上安裝並需登入帳號） | **不適用（N/A；僅支援 Windows，無 macOS 控制能力）** |
 | **E3：NoxPlayer** | BigNox；官網：[bignox.com](https://www.bignox.com/) | 官方首頁僅載明 `Mac Version : 3.8.5.7 2021/12/16`；官方公開雜湊：**缺證** | 官方首頁未公開開源授權或第三方再散佈許可；完整條款與例外於可核對首頁：**缺證** | **缺證**（官網首頁標示免費下載，但未載明 Apple Silicon M 系列原生支援，Mac 版最後日期停在 `2021/12/16`） | **缺證**（專有軟體，無官方授權第三方重包或離線散佈之依據） | **缺證**（官網未提供 macOS Apple Silicon 離線安裝與首次冷開機官方文件） | **缺證**（官網未提供 macOS Apple Silicon 公開 CLI 啟停與 ADB 控制規格） |
-| **E4：LDPlayer** | XUANZHI / LDPlayer；官網：`https://www.ldplayer.net/`（註：自動化檢索回傳 HTTP 403，未完成自動抓頁，須人工以瀏覽器核對） | 官方 macOS 版本與雜湊：**缺證**（官網對自動化存取受限，無可驗證之官方 macOS Apple Silicon 發佈依據） | 官方條款頁對自動化請求回傳 HTTP 403，條款全文與例外：**缺證（須人工核對）** | **缺證**（無可核對官方文件證實支援 macOS Apple Silicon 免費日常遊玩） | **缺證**（無可核對官方文件證實允許第三方離線重包散佈） | **缺證**（無官方 macOS 首次啟用與離線文件依據） | **缺證**（無官方 macOS CLI 啟停與 ADB 文件依據） |
+| **E4：LDPlayer** | XUANZHI / LDPlayer；官網：`https://www.ldplayer.net/`（註：自動化檢索回傳 HTTP 403，未完成自動抓頁，須人工以瀏覽器核對） | 官方 macOS 版本與雜湊：**缺證**（官網對自動化存取受限，須人工確認是否僅支援 Windows） | 官方條款頁對自動化請求回傳 HTTP 403，條款全文與例外：**缺證（須人工核對）** | **缺證**（須人工核對官網；若人工確認僅支援 Windows 則屬平台不符） | **缺證**（無可核對官方文件證實允許第三方離線重包散佈） | **缺證**（無官方 macOS 首次啟用與離線文件依據） | **缺證**（若人工核實僅支援 Windows 則 macOS 控制能力亦屬**不適用**） |
 
 ---
 
 ## 5. 候選方案總覽矩陣
 
-| 候選方案 | 免費日常遊玩 | 單包離線內含 | 無首次連網依賴 | 公開啟停與 ADB | 官方 Google Play / GMS 合法來源 | P0 閘門判定 |
+| 候選方案 | 免費日常遊玩（使用費用／平台） | 單包離線內含（重散布權利） | 無首次連網依賴 | 公開啟停與 ADB（macOS ARM64 整套） | 官方 Google Play / GMS 合法來源 | P0 閘門判定 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **A. Google Android SDK + ARM64 Play Image + ADB** | **明確不符**（SDK §3.1） | **明確不符**（SDK §3.4） | **缺證**（乾淨機實測屬 P1） | **已證實** | **明確不符**（專有 GMS 禁再散佈） | **未通過** |
-| **B. 開源虛擬化（B1 QEMU / B2 Cuttlefish / B3 Virtualization.framework）+ AOSP** | **已證實**（不含 GMS） | **已證實**（不含 GMS） | **已證實**（純 AOSP） | **已證實** | **明確不符**（AOSP 不含 GMS） | **未通過** |
-| **C1. BlueStacks Air（macOS Apple Silicon）** | **已證實**（原版自用） | **明確不符**（ToS 禁散佈，保留事前同意例外） | **缺證** | **缺證** | **明確不符**（不可合法重包內含） | **未通過** |
-| **C2. BlueStacks Desktop（macOS）** | **缺證** | **明確不符**（ToS 禁散佈，保留事前同意例外） | **缺證** | **缺證**（ADB 已證實，CLI 啟停缺證） | **明確不符**（不可合法重包內含） | **未通過** |
-| **D. Genymotion Desktop（macOS）** | **缺證**（Personal Use 限非商且功能受限） | **明確不符**（Terms 禁複製／再散佈，保留例外） | **明確不符**（首次啟用須登入；另有 15 天離線複驗） | **已證實**（`gmtool`/ADB；免費版上限缺證） | **明確不符**（因 IP 原因預設不含 GMS，改用 Open GApps） | **未通過** |
-| **E1. MuMuPlayer Pro（macOS）** | **明確不符**（會員訂閱制） | **明確不符**（Terms §3.2 禁散佈） | **缺證** | **缺證** | **明確不符**（不可重包） | **未通過** |
-| **E2. Google Play Games on PC** | **明確不符**（僅 Windows） | **明確不符**（無 macOS 版） | **明確不符** | **明確不符** | **明確不符**（無 macOS 平台） | **未通過** |
+| **A. Google Android SDK + ARM64 Play Image + ADB** | **明確不符**（SDK §3.1 限應用開發） | **明確不符**（SDK §3.4，保留例外） | **缺證**（乾淨機實測屬 P1） | **已證實**（官方 Emulator CLI + ADB） | **明確不符**（專有 GMS 禁再散佈） | **未通過** |
+| **B. 開源虛擬化（B1 QEMU / B2 Cuttlefish / B3 Virtualization.framework）+ AOSP** | **已證實**（不含 GMS） | **已證實**（不含 GMS） | **缺證**（整套 macOS ARM64 組合未實測離線啟停） | **缺證**（各 backend 具公開介面，但整套 macOS ARM64 組合離線啟停與 ADB 未驗證） | **明確不符**（AOSP 不含 GMS） | **未通過** |
+| **C1. BlueStacks Air（macOS Apple Silicon）** | **已證實**（官方 FAQ 明載 Mac 完全免費） | **明確不符**（Terms 禁散佈，保留事前同意例外） | **缺證** | **缺證** | **明確不符**（不可合法重包內含） | **未通過** |
+| **C2. BlueStacks Desktop（macOS）** | **缺證** | **明確不符**（Terms 禁散佈，保留事前同意例外） | **缺證** | **缺證**（ADB 已證實，CLI 啟停缺證） | **明確不符**（不可合法重包內含） | **未通過** |
+| **D. Genymotion Desktop（macOS）** | **缺證**（免費版限個人非商且停用多項功能） | **明確不符**（Terms 禁複製／再散佈，保留例外） | **明確不符**（首次啟用須登入；另有授權金鑰情境之 15 天離線複驗） | **缺證**（免費版不含完整 `gmtool` 指令，啟停能力缺證） | **明確不符**（因 IP 原因預設不含 GMS，改用 Open GApps） | **未通過** |
+| **E1. MuMuPlayer Pro（macOS）** | **明確不符**（7 天試用後須付費會員，附錄 B §2.2） | **明確不符**（Terms §3.2 禁散佈） | **明確不符**（首次須登入驗證啟用試用／會員） | **缺證** | **明確不符**（不可重包） | **未通過** |
+| **E2. Google Play Games on PC** | **平台不符（僅支援 Windows）** | **明確不符**（無 macOS 版） | **不適用**（僅支援 Windows） | **不適用（僅支援 Windows）** | **不適用（無 macOS 平台）** | **未通過** |
 | **E3. NoxPlayer** | **缺證**（官網 Mac 版停在 2021） | **缺證** | **缺證** | **缺證** | **缺證** | **未通過** |
-| **E4. LDPlayer** | **缺證**（官網自動存取 403，須人工核對） | **缺證** | **缺證** | **缺證** | **缺證** | **未通過** |
+| **E4. LDPlayer** | **缺證**（官網自動存取 403，須人工核對） | **缺證** | **缺證** | **缺證**（若僅支援 Windows 則不適用） | **缺證** | **未通過** |
 
 ---
 
@@ -191,9 +196,9 @@
 cargo check --locked --offline
 cargo test --locked --offline
 
-# 2. 執行腳本單元與隔離負例測試 + 離線結構與隱私防洩漏檢查
+# 2. 執行腳本單元與隔離負例測試 + 離線精確欄位／必要來源引用／隱私防洩漏檢查
 python3 scripts/verify_p0_sources.py --test --offline
 
-# 3. 連線核對官方 Google SDK XML 清單、Genymotion macOS 卡片 SHA-256、引用條文原文與公開 URL（不含大型封包下載）
+# 3. 連線閉環核對所有必要官方來源（XML 清單、Genymotion macOS 卡片 SHA-256、引用條文原文與白名單參考 URL；不含大型封包下載）
 python3 scripts/verify_p0_sources.py --live
 ```
