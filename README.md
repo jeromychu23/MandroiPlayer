@@ -1,0 +1,45 @@
+# MandroiPlayer
+
+原生 macOS（Apple Silicon）受管 Android 啟動器與 Google Play 就緒驗證工具（**目前為可本機驗證開發原型，非公開發布版、非 P0 放行**）。
+
+## 1. 目前狀態與本機開發版 vs 公開發布版差別
+
+| 面向 | 本機開發原型（本分支可驗證範圍） | 未來公開發布版（GitHub Releases，尚未放行） |
+| --- | --- | --- |
+| **單一 DMG 封裝** | 可從原始碼重建原生 `MandroiPlayer.app` 與單一 `MandroiPlayer.dmg`（輸出至本機 `dist/`，不提交入版控）。 | 須通過全部階段驗收後再由專案負責人正式發佈，並具備 Apple Developer ID 簽章與公證。 |
+| **Runtime 來源** | 以 Finder 安全路徑探測（不依賴 shell `PATH`）使用**本機開發環境 Android SDK**，不將受限 SDK / 系統映像 / GMS 打包進 `.dmg`。 | 須先解決全新 Mac 自動取得合法且可免費日常使用之 Android + Google Play (GMS) runtime 的授權阻塞（詳見 [docs/dmg-play-bootstrap-prototype.md](docs/dmg-play-bootstrap-prototype.md)）。 |
+| **隔離裝置安全** | 強制使用專屬隔離 `ANDROID_AVD_HOME` 與 `mandroiplayer-isolated-*` 前綴，絕不讀寫或控制使用者既有的 `~/.android/avd` 或其他模擬器／實體機。 | 同左，並延伸至乾淨實體 Mac 端對端驗證。 |
+| **簽章與公證** | Ad-hoc 簽章（`codesign --sign -`），僅供本機開發驗證。 | 需正式簽章與 Gatekeeper 公證流程。 |
+
+## 2. 本機開發驗證前置需求
+
+- **硬體與系統**：macOS Apple Silicon（`arm64`），具備可用之 `Hypervisor.framework`、Xcode Command Line Tools（`codesign`、`hdiutil`、`sips`、`iconutil`）與 Rust toolchain（`cargo` / `rustc`）。
+- **本機開發 Android SDK（僅供本機驗證，未打包進 DMG）**：
+  - `platform-tools/adb`
+  - `emulator/emulator`（macOS `arm64`）
+  - 至少一組官方 ARM64 Google Play 系統映像（`system-images/android-*/google_apis_playstore/arm64-v8a`，須含 `system.img`、`kernel-ranchu`、`ramdisk.img`）
+  - 預設自動探測 `$HOME/Library/Android/sdk`（或透過 `MANDROIPLAYER_SDK_ROOT` / `ANDROID_HOME` 指定），**不需要 shell `PATH`**。
+
+## 3. 最小建置與測試指令
+
+```sh
+# 1. 編譯檢查與離線單元／回歸測試
+cargo check --locked --offline
+cargo test --locked --offline
+
+# 2. 建置原生 MandroiPlayer.app、單一 MandroiPlayer.dmg 與本機版本追溯清單（輸出於 dist/）
+./scripts/build_dmg.sh
+
+# 3. 驗證 DMG 結構、Applications 捷徑、Info.plist 版本／commit 追溯、codesign 與極簡 Finder PATH 探測
+python3 scripts/verify_dmg_bundle.py --dmg dist/MandroiPlayer.dmg
+
+# 4. （選用）直接以掛載或建置後之執行檔在極簡 PATH 下執行隔離裝置冷開機與 Play 就緒驗證
+env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+  dist/MandroiPlayer.app/Contents/MacOS/MandroiPlayer \
+  --bootstrap-play --data-dir /tmp/mandroiplayer-smoke --shutdown-after
+```
+
+## 4. 相關文件
+
+- [docs/dmg-play-bootstrap-prototype.md](docs/dmg-play-bootstrap-prototype.md)：架構設計、本機開發依賴清單、全新 Mac 公開合法 Runtime 路徑評估與阻塞紀錄。
+- 授權說明：待補（見獨立授權設定提交）。
