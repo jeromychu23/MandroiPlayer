@@ -64,6 +64,8 @@ def verify_app_bundle(app_path: pathlib.Path, require_license: bool) -> list[str
             lic_text = license_path.read_text(encoding="utf-8", errors="replace")
             if "MIT License" not in lic_text or "Permission is hereby granted, free of charge" not in lic_text:
                 errors.append("Bundled Contents/Resources/LICENSE does not contain standard MIT License text")
+            if "/Users/" in lic_text or "/home/" in lic_text:
+                errors.append("Bundled Contents/Resources/LICENSE contains local user path")
 
     # Verify codesign integrity
     cs = subprocess.run(
@@ -120,8 +122,24 @@ def verify_manifest(manifest_path: pathlib.Path, dmg_path: pathlib.Path, require
         errors.append(f"Manifest dmg_size_bytes mismatch: {artifacts.get('dmg_size_bytes')} != {actual_size}")
     if artifacts.get("dmg_sha256") != actual_sha:
         errors.append(f"Manifest dmg_sha256 mismatch: {artifacts.get('dmg_sha256')} != {actual_sha}")
+    if require_license:
+        meta = subprocess.run(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if meta.returncode != 0:
+            errors.append(f"cargo metadata failed: {meta.stderr.strip()}")
+        else:
+            pkgs = json.loads(meta.stdout).get("packages", [])
+            if not pkgs or pkgs[0].get("license") != "MIT":
+                errors.append(f"Cargo.toml package license is not 'MIT': {pkgs[0].get('license') if pkgs else None!r}")
+
     if require_license and artifacts.get("bundled_own_license") is not True:
         errors.append("Manifest bundled_own_license is not true")
+    if require_license and "MIT" not in str(data.get("own_source_license", "")):
+        errors.append("Manifest missing own_source_license MIT scope notice")
 
     # Hygiene: ensure no /Users/ private path leaked into build manifest
     raw = manifest_path.read_text(encoding="utf-8")

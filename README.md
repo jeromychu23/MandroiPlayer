@@ -30,8 +30,11 @@ cargo test --locked --offline
 # 2. 建置原生 MandroiPlayer.app、單一 MandroiPlayer.dmg 與本機版本追溯清單（輸出於 dist/）
 ./scripts/build_dmg.sh
 
-# 3. 驗證 DMG 結構、Applications 捷徑、Info.plist 版本／commit 追溯、codesign 與極簡 Finder PATH 探測
-python3 scripts/verify_dmg_bundle.py --dmg dist/MandroiPlayer.dmg
+# 3. 驗證 DMG 結構、Applications 捷徑、Info.plist 版本／commit 追溯、內附 MIT 授權檔、codesign 與極簡 Finder PATH 探測
+python3 scripts/verify_dmg_bundle.py --dmg dist/MandroiPlayer.dmg --require-license
+
+# 4. 驗證 Cargo metadata 之 SPDX 授權欄位
+cargo metadata --no-deps --format-version 1
 
 # 4. （選用）直接以掛載或建置後之執行檔在極簡 PATH 下執行隔離裝置冷開機與 Play 就緒驗證
 env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
@@ -39,7 +42,11 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
   --bootstrap-play --data-dir /tmp/mandroiplayer-smoke --shutdown-after
 ```
 
-## 4. 相關文件
+## 4. 授權與第三方邊界
+
+- **自有原始碼授權**：本專案自有原始碼採 **MIT License**，完整授權條文見根目錄 [LICENSE](LICENSE)（打包產出之 `MandroiPlayer.app/Contents/Resources/LICENSE` 亦隨附此自有授權文字）。
+- **第三方元件授權邊界**：**MIT 僅適用於 MandroiPlayer 自有原始碼**，**絕不適用亦不涵蓋**任何第三方依賴或外部元件——包括 Rust crates 依賴、Android SDK / Emulator / ADB、Android 系統映像、Google Play 商店（`com.android.vending`）與 Google Play 服務（`com.google.android.gms` / GMS）。上述第三方元件各自受其原有授權與服務條款拘束，並須保留其必要授權聲明。
+
+## 5. 相關文件
 
 - [docs/dmg-play-bootstrap-prototype.md](docs/dmg-play-bootstrap-prototype.md)：架構設計、本機開發依賴清單、全新 Mac 公開合法 Runtime 路徑評估與阻塞紀錄。
-- 授權說明：待補（見獨立授權設定提交）。

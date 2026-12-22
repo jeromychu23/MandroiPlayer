@@ -41,12 +41,13 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_SRC" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 chmod 755 "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 
-# Bundle project own LICENSE into Contents/Resources/LICENSE when present
-HAS_BUNDLED_LICENSE="false"
-if [ -f "$ROOT_DIR/LICENSE" ]; then
-  cp "$ROOT_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE"
-  HAS_BUNDLED_LICENSE="true"
+# Bundle project own MIT LICENSE into Contents/Resources/LICENSE (required)
+if [ ! -f "$ROOT_DIR/LICENSE" ]; then
+  echo "ERROR: Root LICENSE file missing at $ROOT_DIR/LICENSE" >&2
+  exit 1
 fi
+cp "$ROOT_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE"
+HAS_BUNDLED_LICENSE="true"
 
 # Generate clean vector-free programmatic .icns icon using Python + sips + iconutil (no binary assets in git)
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
@@ -173,6 +174,7 @@ import json, sys, pathlib
 manifest = {
     "app_name": "MandroiPlayer",
     "app_version": app_version,
+    "own_source_license": "MIT (applies only to MandroiPlayer original source code; third-party crates, Android SDK/Emulator, system images, and Google Play/GMS remain under their respective original licenses)",
     "source_commit": git_sha,
     "git_dirty": git_dirty,
     "build_channel": build_channel,

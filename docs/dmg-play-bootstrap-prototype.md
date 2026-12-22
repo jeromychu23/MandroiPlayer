@@ -49,6 +49,7 @@
 
 ## 4. 明確邊界結論（本機開發原型 vs. 公開發布）
 
+- **自有原始碼授權範圍**：MandroiPlayer 自有原始碼採 **MIT License**（詳見 [LICENSE](../LICENSE) 與 `MandroiPlayer.app/Contents/Resources/LICENSE`）。**MIT 僅適用於 MandroiPlayer 自有原始碼，不適用於亦不暗示涵蓋任何第三方 Rust crates、Android SDK / Emulator / ADB、Android 系統映像或 Google Play / GMS**；所有第三方元件皆各自受其原條款拘束並保留必要聲明。
 - **已驗證（本機開發原型）**：單一 DMG 封裝與掛載、Finder 極簡 `PATH` 冷啟動探測、隔離裝置首次建立與重開、安全目標辨識與多裝置隔離、真實開機／HOME／Google Play 商店與服務就緒檢查、開啟 Play 商店前景驗證、安全關機與異常殘留復原。
 - **未通過／阻塞（非 P0 放行，不可現在發布 GitHub Release）**：
   1. 全新乾淨 Mac 零依賴（免預裝 SDK）直接啟動含 Google Play 之合法 runtime 仍受限於 Google Play / GMS 與系統映像授權，**尚未解決**。
