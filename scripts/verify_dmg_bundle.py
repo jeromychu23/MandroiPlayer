@@ -70,6 +70,14 @@ STANDALONE_FORBIDDEN_PRIVATE_NAMES = {
 }
 
 
+def has_hypervisor(data: bytes) -> bool:
+    try:
+        value = plistlib.loads(data)
+    except (ValueError, plistlib.InvalidFileException):
+        return False
+    return isinstance(value, dict) and value.get("com.apple.security.hypervisor") is True
+
+
 def verify_standalone_runtime_static(
     app_path: pathlib.Path,
     plist: dict[str, object],
@@ -127,22 +135,35 @@ def verify_standalone_runtime_static(
 
     # Verify real Mach-O qemu-system-aarch64 retains com.apple.security.hypervisor entitlement
     qemu_bin = rt_dir / "emulator" / "qemu" / "darwin-aarch64" / "qemu-system-aarch64"
-    if qemu_bin.is_file():
-        magic = qemu_bin.read_bytes()[:4]
-        if magic in {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}:
-            ent = subprocess.run(
-                ["codesign", "-d", "--entitlements", "-", str(qemu_bin)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            combined = (ent.stdout or "") + "\n" + (ent.stderr or "")
-            if ent.returncode != 0 or "com.apple.security.hypervisor" not in combined:
-                errors.append(
-                    "standalone qemu-system-aarch64 missing com.apple.security.hypervisor entitlement"
-                )
-
+    if errors:
+        return errors
+    for binary in (adb, emu, qemu_bin, qemu_bin.with_name("qemu-system-aarch64-headless")):
+        if not binary.is_file() or not binary.stat().st_size or not os.access(binary, os.X_OK):
+            errors.append(f"missing or empty executable: {binary}")
+            continue
+        for command in (["/usr/bin/lipo", "-verify_arch", "arm64"],
+                        ["/usr/bin/codesign", "--verify", "--strict"]):
+            if subprocess.run([*command, str(binary)], capture_output=True).returncode:
+                errors.append(f"{command[0]} rejected {binary}")
+        if binary.parent == qemu_bin.parent:
+            ent = subprocess.run(["/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", str(binary)],
+                                 capture_output=True)
+            if ent.returncode or not has_hypervisor(ent.stdout):
+                errors.append(f"missing true hypervisor entitlement: {binary}")
+    for api in valid_play_imgs:
+        image = sysimg_root / api / "google_apis_playstore/arm64-v8a"
+        for name in ("system.img", "kernel-ranchu", "ramdisk.img"):
+            if not (image / name).stat().st_size:
+                errors.append(f"empty image: {name}")
+        props = image / "source.properties"
+        if not props.is_file() or "SystemImage.Abi=arm64-v8a" not in props.read_text().splitlines():
+            errors.append("invalid image ABI")
     sr = manifest.get("standalone_runtime")
+    if isinstance(sr, dict) and not errors:
+        actual = {p.relative_to(rt_dir).as_posix(): sha256_file(p)
+                  for p in rt_dir.rglob("*") if p.is_file()}
+        if sr.get("files_sha256") != actual:
+            errors.append("standalone runtime hash mismatch")
     if not isinstance(sr, dict) or sr.get("runtime_mode") != "bundled-standalone":
         errors.append("standalone manifest missing standalone_runtime.runtime_mode='bundled-standalone'")
     elif sr.get("no_external_fallback") is not True:
@@ -1317,6 +1338,25 @@ def verify_bundle_end_to_end(
 
 
 class VerifyDmgBundleTests(unittest.TestCase):
+    def test_hypervisor_requires_boolean_true(self):
+        for value in (False, "true", 1, True):
+            self.assertEqual(has_hypervisor(plistlib.dumps({"com.apple.security.hypervisor": value})), value is True)
+
+    def test_empty_runtime_rejected(self):
+        root = self.tmp / "Contents/Resources/runtime"
+        (root / ".standalone-runtime").parent.mkdir(parents=True)
+        (root / ".standalone-runtime").touch()
+        for rel in ("platform-tools/adb", "emulator/emulator", *(
+                "system-images/android-37/google_apis_playstore/arm64-v8a/" + n
+                for n in ("system.img", "kernel-ranchu", "ramdisk.img"))):
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch(mode=0o755)
+        errors = verify_standalone_runtime_static(self.tmp, {"MandroiPlayerRuntimeMode": "bundled-standalone"},
+            {"standalone_runtime": {"runtime_mode": "bundled-standalone", "no_external_fallback": True}})
+        self.assertTrue(any("qemu-system-aarch64" in e for e in errors))
+        self.assertIn("empty image: system.img", errors)
+
     COMMIT_VALID = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
 
     def setUp(self) -> None:

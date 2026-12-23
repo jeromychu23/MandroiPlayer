@@ -282,6 +282,15 @@ sig_specs = json.loads(pathlib.Path(sig_spec_path_arg).read_text(encoding="utf-8
 sig_spec = sig_specs[build_channel]
 
 tp_dir = pathlib.Path(tp_dir_arg)
+runtime = tp_dir.parent / "runtime"
+runtime_hashes = {}
+for path in runtime.rglob("*"):
+    if path.is_file():
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        runtime_hashes[path.relative_to(runtime).as_posix()] = digest.hexdigest()
 tp_inv = json.loads((tp_dir / "inventory.json").read_text(encoding="utf-8"))
 bundled_tp_files = {}
 for f in sorted(tp_dir.rglob("*")):
@@ -318,6 +327,7 @@ manifest = {
         "runtime_mode": "bundled-standalone",
         "no_external_fallback": True,
         "bundled_play_api_dir": selected_api,
+        "files_sha256": runtime_hashes,
         "bundled_components": [
             "Contents/Resources/runtime/platform-tools",
             "Contents/Resources/runtime/emulator",
