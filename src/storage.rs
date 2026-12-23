@@ -614,16 +614,38 @@ impl BackupManifest {
         })
     }
 
-    fn rollback(&self) {
-        for (orig, backup_opt) in &self.entries {
-            match backup_opt {
-                Some(bkp) => {
-                    let _ = fs::copy(bkp, orig);
+    fn rollback(&self) -> Result<(), String> {
+        let mut errors = Vec::new();
+        for (index, (orig, backup)) in self.entries.iter().enumerate() {
+            let restore = || -> std::io::Result<()> {
+                if let Some(src) = backup {
+                    let tmp = self.backup_dir.join(format!("restore-{index}"));
+                    fs::copy(src, &tmp)?;
+                    fs::rename(tmp, orig)?;
+                    let status = std::process::Command::new("/usr/bin/cmp")
+                        .arg("-s").arg(src).arg(orig).status()?;
+                    if !status.success() {
+                        return Err(std::io::Error::other("byte verification failed"));
+                    }
+                } else {
+                    match fs::remove_file(orig) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                        _ => {}
+                    }
+                    if !matches!(fs::symlink_metadata(orig), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                        return Err(std::io::Error::other("unexpected file remains"));
+                    }
                 }
-                None => {
-                    let _ = fs::remove_file(orig);
-                }
+                Ok(())
+            };
+            if let Err(e) = restore() {
+                errors.push(format!("{}: {e}", orig.display()));
             }
+        }
+        if errors.is_empty() { Ok(()) } else {
+            let report = format!("{}\n{:?}", errors.join("\n"), self.entries);
+            let _ = fs::write(self.backup_dir.join("RECOVERY.txt"), &report);
+            Err(format!("{}: {report}", self.backup_dir.display()))
         }
     }
 
@@ -971,7 +993,11 @@ where
                     })
                 }
                 Err(e) => {
-                    backup.rollback();
+                    backup.rollback().map_err(|failure| StorageError {
+                        code: "STORAGE_RECOVERY_REQUIRED",
+                        message: format!("擴容失敗（{e}），還原不完整，已保留備份：{failure}"),
+                        remediation: "禁止啟動，請核對並還原備份。".into(),
+                    })?;
                     backup.cleanup();
                     Err(StorageError {
                         code: "STORAGE_EXPAND_ROLLED_BACK",
@@ -1016,6 +1042,22 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let store = IsolatedStore::resolve(Some(dir.clone())).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn failed_restore_keeps_backup_and_blocks_boot() {
+        let (root, store) = temp_store("restore");
+        let id = crate::instance::DEFAULT_INSTANCE_ID;
+        let src = root.join("disk");
+        fs::write(&src, b"original").unwrap();
+        let dir = store.instance_dir(id).unwrap().join(".storage-backup-test");
+        let backup = BackupManifest::create(dir.clone(), &[src.clone()]).unwrap();
+        fs::remove_file(&src).unwrap();
+        fs::create_dir(&src).unwrap();
+        assert!(backup.rollback().is_err());
+        assert_eq!(fs::read(dir.join("0-disk")).unwrap(), b"original");
+        assert!(dir.join("RECOVERY.txt").is_file());
+        assert!(store.load_profile_for(id).is_err());
     }
 
     struct MockResizeTools {

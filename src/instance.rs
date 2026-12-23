@@ -1232,7 +1232,22 @@ impl IsolatedStore {
         self.load_profile_for(avd_id)
     }
 
+    fn check_recovery(&self, id: &str) -> Result<(), String> {
+        let dir = self.instance_dir(id)?;
+        self.ensure_safe_managed_path(&dir)?;
+        if dir.try_exists().map_err(|e| e.to_string())? {
+            for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if path.file_name().unwrap().to_string_lossy().starts_with(".storage-backup-") {
+                    return Err(format!("STORAGE_RECOVERY_REQUIRED: {}", path.display()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn load_profile_for(&self, avd_id: &str) -> Result<InstanceProfile, String> {
+        self.check_recovery(avd_id)?;
         validate_isolated_avd_id(avd_id)?;
         let path = self.profile_path(avd_id)?;
         self.ensure_safe_managed_path(&path)?;
@@ -1301,6 +1316,7 @@ impl IsolatedStore {
         profile: &mut InstanceProfile,
         image: &PlaySystemImage,
     ) -> Result<ProvisionOutcome, String> {
+        self.check_recovery(&profile.id)?;
         profile.validate()?;
         ensure_isolated_avd_home(&self.avd_home, self.home_dir.as_deref())?;
 
