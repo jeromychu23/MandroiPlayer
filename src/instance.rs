@@ -1,18 +1,41 @@
 //! Isolated MandroiPlayer VM instance management:
 //! - Dedicated `ANDROID_AVD_HOME` (hard guard against `~/.android` / `~/.android/avd`)
 //! - Strict anti-symlink escape checks for all managed writes and lock removals
-//! - Atomic cross-process operation mutex (`.op.lock` via `create_new`)
-//! - 4-dimensional instance lock metadata (instance_uid, canonical paths, pid + lstart, serial/port)
+//! - OS-level atomic cross-process operation mutex (`.op.lock` via `flock(LOCK_EX | LOCK_NB)` + `O_NOFOLLOW`)
+//! - 4-dimensional instance lock metadata (instance_uid, canonical paths, pid + mandatory lstart, serial/port)
+//! - Exact CLI token matching (no substring/prefix collisions) and tri-state process query (Found / ConfirmedDead / Unavailable)
 //! - Pinned system image persistence (prevents silent image swaps on SDK updates)
 
 use crate::runtime::PlaySystemImage;
 use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
 use std::net::TcpListener;
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+mod os_posix {
+    use std::ffi::c_int;
+    pub const LOCK_EX: c_int = 0x02;
+    pub const LOCK_NB: c_int = 0x04;
+    pub const LOCK_UN: c_int = 0x08;
+    #[cfg(target_os = "macos")]
+    pub const O_NOFOLLOW: c_int = 0x0100;
+    #[cfg(not(target_os = "macos"))]
+    pub const O_NOFOLLOW: c_int = 0x20000;
+    pub const ESRCH: i32 = 3;
+
+    extern "C" {
+        pub fn flock(fd: c_int, operation: c_int) -> c_int;
+        pub fn kill(pid: c_int, sig: c_int) -> c_int;
+    }
+}
 
 pub const ISOLATED_AVD_PREFIX: &str = "mandroiplayer-isolated-";
 pub const DEFAULT_INSTANCE_ID: &str = "mandroiplayer-isolated-default";
@@ -184,10 +207,21 @@ pub struct ProcessSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcessQuery {
+    /// OS confirmed process exists and returned full metadata (lstart + command).
+    Found(ProcessSnapshot),
+    /// OS confirmed process does not exist (`ESRCH`).
+    ConfirmedDead,
+    /// Unable to confirm process liveness or inspect metadata (e.g. `ps` failed or empty output).
+    Unavailable(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProcessIdentityStatus {
     AliveVerified(ProcessSnapshot),
-    Dead,
+    ConfirmedDead,
     IdentityMismatch(String),
+    QueryUnavailable(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -296,6 +330,9 @@ impl InstanceLock {
         let canonical_avd_dir =
             canonical_avd_dir.ok_or("鎖檔缺少 canonical_avd_dir（無法驗證 AVD 路徑歸屬）")?;
         let pid = pid.ok_or("鎖檔缺少有效 pid")?;
+        if process_lstart.trim().is_empty() {
+            return Err("鎖檔缺少有效 process_lstart（程序啟動時間），禁止跳過身分核對".into());
+        }
         let console_port = console_port.ok_or("鎖檔缺少有效 console_port")?;
         let expected_serial = format!("emulator-{console_port}");
         let serial = serial.unwrap_or_else(|| expected_serial.clone());
@@ -319,13 +356,103 @@ impl InstanceLock {
     }
 }
 
-/// Verifies whether `snapshot` matches the exact managed emulator process recorded in `lock`.
+/// Tokenizes a process command line respecting single/double quotes and backslash escapes.
+pub fn parse_command_tokens(cmd: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for ch in cmd.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && !in_single {
+            escaped = true;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            continue;
+        }
+        if ch.is_whitespace() && !in_single && !in_double {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn is_emulator_executable_token(tok: &str) -> bool {
+    let base = Path::new(tok)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(tok)
+        .to_ascii_lowercase();
+    base == "emulator"
+        || base == "emulator-arm64"
+        || base.starts_with("qemu-system-")
+        || base == "qemu-system"
+}
+
+fn matches_exact_avd_token(tokens: &[String], expected_avd: &str) -> bool {
+    let eq_flag = format!("-avd={expected_avd}");
+    let at_flag = format!("@{expected_avd}");
+    for i in 1..tokens.len() {
+        if tokens[i] == eq_flag || tokens[i] == at_flag {
+            return true;
+        }
+        if tokens[i] == "-avd" && tokens.get(i + 1).is_some_and(|v| v == expected_avd) {
+            return true;
+        }
+    }
+    false
+}
+
+fn matches_exact_port_token(tokens: &[String], expected_port: u16) -> bool {
+    let port_str = expected_port.to_string();
+    let eq_flag = format!("-port={port_str}");
+    for i in 1..tokens.len() {
+        if tokens[i] == eq_flag {
+            return true;
+        }
+        if tokens[i] == "-port" && tokens.get(i + 1).is_some_and(|v| v == &port_str) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Verifies whether `query` matches the exact managed emulator process recorded in `lock`.
+/// Requires mandatory non-empty `process_lstart` and exact token equality for AVD name and port.
 pub fn evaluate_process_identity(
     lock: &InstanceLock,
-    snapshot: Option<ProcessSnapshot>,
+    query: ProcessQuery,
 ) -> ProcessIdentityStatus {
-    let Some(proc_info) = snapshot else {
-        return ProcessIdentityStatus::Dead;
+    if lock.process_lstart.trim().is_empty() {
+        return ProcessIdentityStatus::IdentityMismatch(
+            "鎖檔缺少程序啟動時間（process_lstart），禁止跳過身分核對".into(),
+        );
+    }
+    let proc_info = match query {
+        ProcessQuery::ConfirmedDead => return ProcessIdentityStatus::ConfirmedDead,
+        ProcessQuery::Unavailable(reason) => {
+            return ProcessIdentityStatus::QueryUnavailable(reason);
+        }
+        ProcessQuery::Found(info) => info,
     };
     if proc_info.pid != lock.pid {
         return ProcessIdentityStatus::IdentityMismatch(format!(
@@ -333,34 +460,40 @@ pub fn evaluate_process_identity(
             lock.pid, proc_info.pid
         ));
     }
-    if !lock.process_lstart.is_empty() && proc_info.lstart.trim() != lock.process_lstart.trim() {
+    if proc_info.lstart.trim().is_empty() {
+        return ProcessIdentityStatus::QueryUnavailable(format!(
+            "PID {} 無法取得程序啟動時間（lstart 為空）",
+            lock.pid
+        ));
+    }
+    if proc_info.lstart.trim() != lock.process_lstart.trim() {
         return ProcessIdentityStatus::IdentityMismatch(format!(
             "PID {} 已被重用（啟動時間不符：預期 '{}'，實際 '{}'）",
             lock.pid, lock.process_lstart, proc_info.lstart
         ));
     }
-    let lower = proc_info.command.to_ascii_lowercase();
-    if !(lower.contains("qemu") || lower.contains("emulator")) {
+    let tokens = parse_command_tokens(&proc_info.command);
+    let Some(exe_tok) = tokens.first() else {
+        return ProcessIdentityStatus::QueryUnavailable(format!(
+            "PID {} 命令列為空，無法驗證行程身分",
+            lock.pid
+        ));
+    };
+    if !is_emulator_executable_token(exe_tok) {
         return ProcessIdentityStatus::IdentityMismatch(format!(
             "PID {} 非模擬器行程（{}）",
             lock.pid, proc_info.command
         ));
     }
-    if !proc_info.command.contains(&lock.avd_id) {
+    if !matches_exact_avd_token(&tokens, &lock.avd_id) {
         return ProcessIdentityStatus::IdentityMismatch(format!(
-            "PID {} 命令列未包含受管裝置名稱 '{}'",
+            "PID {} 命令列參數未精確匹配受管裝置名稱 '{}'",
             lock.pid, lock.avd_id
         ));
     }
-    let port_flag = format!("-port {}", lock.console_port);
-    let port_eq_flag = format!("-port={}", lock.console_port);
-    let port_alt = format!(" {}", lock.console_port);
-    if !proc_info.command.contains(&port_flag)
-        && !proc_info.command.contains(&port_eq_flag)
-        && !proc_info.command.contains(&port_alt)
-    {
+    if !matches_exact_port_token(&tokens, lock.console_port) {
         return ProcessIdentityStatus::IdentityMismatch(format!(
-            "PID {} 命令列未對應受管埠 {}",
+            "PID {} 命令列參數未精確匹配受管埠 {}",
             lock.pid, lock.console_port
         ));
     }
@@ -384,27 +517,64 @@ pub enum LockInspection {
         lock: InstanceLock,
         reason: String,
     },
+    QueryUnavailable {
+        lock: InstanceLock,
+        reason: String,
+    },
     UnreadableOrCorrupt(String),
 }
 
-/// Cross-process atomic mutex guard preventing concurrent GUI/CLI start or recovery races.
+/// Cross-process OS-level atomic mutex guard (`flock(LOCK_EX | LOCK_NB)` + `O_NOFOLLOW`).
+/// Never unlinks the lock file while active or on drop, eliminating stale-lock reclaim races
+/// and automatically releasing when an owner process exits or crashes.
 pub struct OperationMutexGuard {
-    path: PathBuf,
+    file: File,
 }
 
 impl OperationMutexGuard {
-    pub fn try_acquire<F>(
+    pub fn try_acquire(
         store: &IsolatedStore,
         avd_id: &str,
         op_name: &str,
-        is_owner_pid_alive: F,
-    ) -> Result<Self, String>
-    where
-        F: Fn(u32) -> bool,
-    {
+    ) -> Result<Self, String> {
         let inst_dir = store.ensure_safe_instance_dir(avd_id)?;
         let op_lock_path = inst_dir.join(".op.lock");
         store.ensure_safe_managed_path(&op_lock_path)?;
+
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true);
+        #[cfg(unix)]
+        opts.custom_flags(os_posix::O_NOFOLLOW);
+
+        let mut file = opts
+            .open(&op_lock_path)
+            .map_err(|e| format!("無法開啟操作互斥鎖（{}）：{e}", op_lock_path.display()))?;
+
+        // Re-verify anti-symlink after open
+        store.ensure_safe_managed_path(&op_lock_path)?;
+
+        #[cfg(unix)]
+        {
+            let rc = unsafe { os_posix::flock(file.as_raw_fd(), os_posix::LOCK_EX | os_posix::LOCK_NB) };
+            if rc != 0 {
+                let existing = fs::read_to_string(&op_lock_path).unwrap_or_default();
+                let owner_pid = existing
+                    .lines()
+                    .find_map(|l| l.strip_prefix("owner_pid="))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unknown");
+                let existing_op = existing
+                    .lines()
+                    .find_map(|l| l.strip_prefix("op="))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unknown");
+                return Err(format!(
+                    "已有另一個 MandroiPlayer 操作正在執行中（操作：{existing_op}，PID {owner_pid}），請等候完成後再試。"
+                ));
+            }
+        }
 
         let my_pid = std::process::id();
         let now = SystemTime::now()
@@ -412,61 +582,21 @@ impl OperationMutexGuard {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let payload = format!("owner_pid={my_pid}\nop={op_name}\nepoch={now}\n");
+        let _ = file.set_len(0);
+        let _ = file.seek(SeekFrom::Start(0));
+        file.write_all(payload.as_bytes())
+            .map_err(|e| format!("寫入操作互斥鎖 metadata 失敗：{e}"))?;
+        let _ = file.flush();
 
-        for attempt in 0..2 {
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&op_lock_path)
-            {
-                Ok(mut f) => {
-                    f.write_all(payload.as_bytes())
-                        .map_err(|e| format!("寫入互斥鎖失敗：{e}"))?;
-                    return Ok(Self { path: op_lock_path });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    store.ensure_safe_managed_path(&op_lock_path)?;
-                    let existing = fs::read_to_string(&op_lock_path).unwrap_or_default();
-                    let owner_pid = existing
-                        .lines()
-                        .find_map(|l| l.strip_prefix("owner_pid="))
-                        .and_then(|v| v.trim().parse::<u32>().ok());
-                    let existing_op = existing
-                        .lines()
-                        .find_map(|l| l.strip_prefix("op="))
-                        .unwrap_or("unknown");
-
-                    if let Some(pid) = owner_pid {
-                        if is_owner_pid_alive(pid) {
-                            return Err(format!(
-                                "已有另一個 MandroiPlayer 操作正在執行中（操作：{existing_op}，PID {pid}），請等候完成後再試。"
-                            ));
-                        }
-                        if attempt == 0 {
-                            let _ = fs::remove_file(&op_lock_path);
-                            continue;
-                        }
-                    }
-                    return Err(format!(
-                        "偵測到受管操作互斥鎖（{}），無法確認持有者已退出，已拒絕併發操作。",
-                        op_lock_path.display()
-                    ));
-                }
-                Err(e) => {
-                    return Err(format!("無法取得操作互斥鎖：{e}"));
-                }
-            }
-        }
-        Err("取得操作互斥鎖重試失敗。".into())
+        Ok(Self { file })
     }
 }
 
 impl Drop for OperationMutexGuard {
     fn drop(&mut self) {
-        if let Ok(meta) = fs::symlink_metadata(&self.path) {
-            if !meta.file_type().is_symlink() {
-                let _ = fs::remove_file(&self.path);
-            }
+        #[cfg(unix)]
+        unsafe {
+            let _ = os_posix::flock(self.file.as_raw_fd(), os_posix::LOCK_UN);
         }
     }
 }
@@ -619,6 +749,24 @@ impl IsolatedStore {
         Ok(self.avd_home.join(format!("{avd_id}.avd")))
     }
 
+    /// Independently derives the canonical managed AVD directory from `self.canonical_data_root()` and `avd_id`.
+    pub fn canonical_avd_dir(&self, avd_id: &str) -> Result<PathBuf, String> {
+        validate_isolated_avd_id(avd_id)?;
+        let avd_dir = self.avd_dir(avd_id)?;
+        self.ensure_safe_managed_path(&avd_dir)?;
+        let canon_root = self.canonical_data_root()?;
+        if avd_dir.exists() {
+            let canon = fs::canonicalize(&avd_dir)
+                .map_err(|e| format!("解析受管 AVD 目錄失敗：{e}"))?;
+            if !canon.starts_with(&canon_root) {
+                return Err("SYMLINK_ESCAPE_REJECTED: 受管 AVD 目錄逃逸受管根目錄。".into());
+            }
+            Ok(canon)
+        } else {
+            Ok(canon_root.join("avd").join(format!("{avd_id}.avd")))
+        }
+    }
+
     pub fn save_profile(&self, profile: &InstanceProfile) -> Result<(), String> {
         profile.validate()?;
         let path = self.profile_path(&profile.id)?;
@@ -759,14 +907,24 @@ impl IsolatedStore {
         }
         let text = fs::read_to_string(&path).map_err(|e| format!("讀取實例鎖檔失敗：{e}"))?;
         let lock = InstanceLock::parse(&text)?;
-        // Verify lock belongs to this exact managed store & AVD
+        // Independently derive BOTH expected data root AND expected AVD directory from store + avd_id
         let expected_root = self.canonical_data_root()?;
-        if lock.avd_id != avd_id || lock.canonical_data_root != expected_root {
+        let expected_avd_dir = self.canonical_avd_dir(avd_id)?;
+        let lock_root = normalize_path_for_check(&lock.canonical_data_root);
+        let lock_avd = normalize_path_for_check(&lock.canonical_avd_dir);
+        if lock.avd_id != avd_id || lock_root != expected_root {
             return Err(format!(
                 "鎖檔歸屬不符（avd_id={}，data_root={}，預期={}）",
                 lock.avd_id,
-                lock.canonical_data_root.display(),
+                lock_root.display(),
                 expected_root.display()
+            ));
+        }
+        if lock_avd != expected_avd_dir || !lock_avd.starts_with(&expected_root) {
+            return Err(format!(
+                "鎖檔 AVD 路徑與受管目錄不一致（lock={}，預期={}）",
+                lock_avd.display(),
+                expected_avd_dir.display()
             ));
         }
         Ok(Some(lock))
@@ -828,19 +986,22 @@ impl IsolatedStore {
         Ok(removed)
     }
 
-    /// Inspects the lockfile WITHOUT auto-deleting unreadable/corrupt or identity-conflicting locks.
+    /// Inspects the lockfile WITHOUT auto-deleting unreadable/corrupt, query-unavailable, or identity-conflicting locks.
     pub fn inspect_lock<F>(&self, avd_id: &str, inspect_process: F) -> LockInspection
     where
-        F: Fn(u32) -> Option<ProcessSnapshot>,
+        F: Fn(u32) -> ProcessQuery,
     {
         match self.read_lock(avd_id) {
             Ok(None) => LockInspection::NoLock,
             Err(e) => LockInspection::UnreadableOrCorrupt(e),
             Ok(Some(lock)) => match evaluate_process_identity(&lock, inspect_process(lock.pid)) {
                 ProcessIdentityStatus::AliveVerified(_) => LockInspection::ActiveManaged(lock),
-                ProcessIdentityStatus::Dead => LockInspection::StaleDead { lock },
+                ProcessIdentityStatus::ConfirmedDead => LockInspection::StaleDead { lock },
                 ProcessIdentityStatus::IdentityMismatch(reason) => {
                     LockInspection::IdentityConflict { lock, reason }
+                }
+                ProcessIdentityStatus::QueryUnavailable(reason) => {
+                    LockInspection::QueryUnavailable { lock, reason }
                 }
             },
         }
@@ -948,43 +1109,87 @@ pub fn allocate_managed_port() -> Result<u16, String> {
     ))
 }
 
-/// Queries macOS `/bin/ps` for `lstart` and full command line of `pid`.
-pub fn inspect_system_process(pid: u32) -> Option<ProcessSnapshot> {
+#[cfg(unix)]
+fn check_os_pid_existence(pid: u32) -> Result<bool, String> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return Ok(false);
+    }
+    let rc = unsafe { os_posix::kill(pid as std::ffi::c_int, 0) };
+    if rc == 0 {
+        return Ok(true);
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(os_posix::ESRCH) => Ok(false),
+        Some(1) => Ok(true), // EPERM: process exists (owned by another user)
+        _ => Err(format!("kill(pid, 0) 查詢失敗：{err}")),
+    }
+}
+
+/// Queries OS liveness (`kill(pid, 0)`) and `/bin/ps` for `lstart` and full command line of `pid`.
+/// Strictly distinguishes `ConfirmedDead` (`ESRCH`) from `Unavailable` (`ps` query failure / empty output).
+pub fn inspect_system_process(pid: u32) -> ProcessQuery {
+    #[cfg(unix)]
+    {
+        match check_os_pid_existence(pid) {
+            Ok(false) => return ProcessQuery::ConfirmedDead,
+            Ok(true) => {}
+            Err(e) => return ProcessQuery::Unavailable(e),
+        }
+    }
+
     let pid_s = pid.to_string();
-    let lstart_out = Command::new("/bin/ps")
+    let lstart_out = match Command::new("/bin/ps")
         .args(["-p", &pid_s, "-o", "lstart="])
         .output()
-        .ok()?;
+    {
+        Ok(o) => o,
+        Err(e) => return ProcessQuery::Unavailable(format!("執行 /bin/ps 失敗：{e}")),
+    };
     if !lstart_out.status.success() {
-        return None;
+        #[cfg(unix)]
+        if matches!(check_os_pid_existence(pid), Ok(false)) {
+            return ProcessQuery::ConfirmedDead;
+        }
+        return ProcessQuery::Unavailable("ps lstart 查詢失敗且無法確認行程已退出".into());
     }
     let lstart = String::from_utf8_lossy(&lstart_out.stdout).trim().to_owned();
     if lstart.is_empty() {
-        return None;
+        #[cfg(unix)]
+        if matches!(check_os_pid_existence(pid), Ok(false)) {
+            return ProcessQuery::ConfirmedDead;
+        }
+        return ProcessQuery::Unavailable("ps lstart 回傳為空且無法確認行程已退出".into());
     }
-    let cmd_out = Command::new("/bin/ps")
+
+    let cmd_out = match Command::new("/bin/ps")
         .args(["-p", &pid_s, "-o", "command="])
         .output()
-        .ok()?;
+    {
+        Ok(o) => o,
+        Err(e) => return ProcessQuery::Unavailable(format!("執行 /bin/ps command 失敗：{e}")),
+    };
     if !cmd_out.status.success() {
-        return None;
+        #[cfg(unix)]
+        if matches!(check_os_pid_existence(pid), Ok(false)) {
+            return ProcessQuery::ConfirmedDead;
+        }
+        return ProcessQuery::Unavailable("ps command 查詢失敗且無法確認行程已退出".into());
     }
     let command = String::from_utf8_lossy(&cmd_out.stdout).trim().to_owned();
     if command.is_empty() {
-        return None;
+        #[cfg(unix)]
+        if matches!(check_os_pid_existence(pid), Ok(false)) {
+            return ProcessQuery::ConfirmedDead;
+        }
+        return ProcessQuery::Unavailable("ps command 回傳為空且無法確認行程已退出".into());
     }
-    Some(ProcessSnapshot {
+
+    ProcessQuery::Found(ProcessSnapshot {
         pid,
         lstart,
         command,
     })
-}
-
-pub fn is_system_pid_exists(pid: u32) -> bool {
-    Command::new("/bin/ps")
-        .args(["-p", &pid.to_string(), "-o", "pid="])
-        .output()
-        .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
 }
 
 fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
@@ -1119,47 +1324,162 @@ mod tests {
     }
 
     #[test]
-    fn operation_mutex_blocks_concurrent_start_and_reclaims_dead_owner() {
+    fn operation_mutex_blocks_concurrent_start_reclaims_stale_and_prevents_race() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
         let root = temp_root("op-mutex");
         let store = IsolatedStore::resolve(Some(root.clone())).unwrap();
 
-        let guard1 = OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "start", |_| true)
-            .unwrap();
-        let err = OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "recover", |_| true)
+        let guard1 = OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "start").unwrap();
+        let err = OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "recover")
             .err()
             .expect("concurrent operation must be rejected");
         assert!(err.contains("正在執行中"), "{err}");
         drop(guard1);
 
         // After drop, acquiring succeeds again
-        let guard2 = OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "recover", |_| true)
-            .unwrap();
+        let guard2 = OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "recover").unwrap();
         drop(guard2);
 
-        // Simulate stale .op.lock owned by dead PID -> reclaimed safely
+        // Empty .op.lock left from an interrupted crash is cleanly reclaimed via flock without deadlocking
         let op_lock = store.instance_dir(DEFAULT_INSTANCE_ID).unwrap().join(".op.lock");
+        fs::write(&op_lock, "").unwrap();
+        let guard_empty = OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "recover").unwrap();
+        drop(guard_empty);
+
+        // Stale reclaim race: pre-write dead-PID .op.lock, launch 8 threads simultaneously via Barrier
+        // and verify EXACTLY ONE thread acquires the lock (zero dual-takeover possible!)
         fs::write(&op_lock, "owner_pid=999999\nop=start\nepoch=1\n").unwrap();
-        let guard3 =
-            OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "start", |_| false)
-                .unwrap();
-        drop(guard3);
+        let barrier = Arc::new(Barrier::new(8));
+        let mut handles = Vec::new();
+        for idx in 0..8 {
+            let s = store.clone();
+            let b = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                b.wait();
+                match OperationMutexGuard::try_acquire(&s, DEFAULT_INSTANCE_ID, &format!("race-{idx}")) {
+                    Ok(g) => {
+                        // Hold lock briefly so all sibling threads definitely contend against it
+                        thread::sleep(std::time::Duration::from_millis(80));
+                        drop(g);
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }));
+        }
+        let winners: usize = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|&ok| ok)
+            .count();
+        assert_eq!(winners, 1, "EXACTLY ONE contender may acquire stale .op.lock concurrently");
 
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn corrupt_lock_and_pid_reuse_are_never_treated_as_dead() {
+    fn exact_token_matching_rejects_avd_and_port_prefix_collisions_and_missing_lstart() {
+        let root = temp_root("exact-tokens");
+        let store = IsolatedStore::resolve(Some(root.clone())).unwrap();
+        let canon_root = store.canonical_data_root().unwrap();
+        let avd_id = "mandroiplayer-isolated-avd-1";
+        let lock = InstanceLock::new(
+            avd_id,
+            canon_root.clone(),
+            canon_root.join(format!("avd/{avd_id}.avd")),
+            777,
+            "Mon Dec 22 10:00:00 2026".into(),
+            5620,
+        );
+
+        // Prefix collision on AVD name (`avd-10` vs `avd-1`) MUST be rejected!
+        let avd_prefix = evaluate_process_identity(
+            &lock,
+            ProcessQuery::Found(ProcessSnapshot {
+                pid: 777,
+                lstart: "Mon Dec 22 10:00:00 2026".into(),
+                command: "/sdk/qemu-system-aarch64 -avd mandroiplayer-isolated-avd-10 -port 5620".into(),
+            }),
+        );
+        assert!(matches!(avd_prefix, ProcessIdentityStatus::IdentityMismatch(_)), "{avd_prefix:?}");
+
+        // Prefix collision on port (`56200` vs `5620`) MUST be rejected!
+        let port_prefix = evaluate_process_identity(
+            &lock,
+            ProcessQuery::Found(ProcessSnapshot {
+                pid: 777,
+                lstart: "Mon Dec 22 10:00:00 2026".into(),
+                command: "/sdk/qemu-system-aarch64 -avd mandroiplayer-isolated-avd-1 -port 56200".into(),
+            }),
+        );
+        assert!(matches!(port_prefix, ProcessIdentityStatus::IdentityMismatch(_)), "{port_prefix:?}");
+
+        // Missing process_lstart in lock MUST be rejected even if PID, AVD, port all match!
+        let mut no_lstart_lock = lock.clone();
+        no_lstart_lock.process_lstart.clear();
+        let missing_lstart = evaluate_process_identity(
+            &no_lstart_lock,
+            ProcessQuery::Found(ProcessSnapshot {
+                pid: 777,
+                lstart: "Mon Dec 22 10:00:00 2026".into(),
+                command: "/sdk/qemu-system-aarch64 -avd mandroiplayer-isolated-avd-1 -port 5620".into(),
+            }),
+        );
+        assert!(matches!(missing_lstart, ProcessIdentityStatus::IdentityMismatch(_)), "{missing_lstart:?}");
+
+        // Parsing a serialized lock with empty process_lstart MUST fail!
+        assert!(InstanceLock::parse(&no_lstart_lock.serialize()).is_err());
+
+        // Unavailable snapshot MUST return QueryUnavailable (NEVER ConfirmedDead!)
+        let unavail = evaluate_process_identity(
+            &lock,
+            ProcessQuery::Unavailable("ps failed".into()),
+        );
+        assert!(matches!(unavail, ProcessIdentityStatus::QueryUnavailable(_)), "{unavail:?}");
+
+        // Exact match MUST succeed!
+        let exact = evaluate_process_identity(
+            &lock,
+            ProcessQuery::Found(ProcessSnapshot {
+                pid: 777,
+                lstart: "Mon Dec 22 10:00:00 2026".into(),
+                command: "/sdk/qemu-system-aarch64 -avd mandroiplayer-isolated-avd-1 -port 5620 -no-snapshot".into(),
+            }),
+        );
+        assert!(matches!(exact, ProcessIdentityStatus::AliveVerified(_)), "{exact:?}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_lock_inconsistent_avd_path_and_pid_reuse_are_never_treated_as_dead() {
         let root = temp_root("lock-safety");
+        let other = temp_root("other-store");
         let store = IsolatedStore::resolve(Some(root.clone())).unwrap();
         store.ensure_safe_instance_dir(DEFAULT_INSTANCE_ID).unwrap();
 
         // Corrupt lock must report UnreadableOrCorrupt, NOT NoLock or StaleDead
         fs::write(store.lock_path(DEFAULT_INSTANCE_ID).unwrap(), "corrupted=garbage\n").unwrap();
-        let insp = store.inspect_lock(DEFAULT_INSTANCE_ID, |_| None);
+        let insp = store.inspect_lock(DEFAULT_INSTANCE_ID, |_| ProcessQuery::ConfirmedDead);
         assert!(matches!(insp, LockInspection::UnreadableOrCorrupt(_)), "{insp:?}");
 
-        // PID reuse (different lstart) must report IdentityConflict
+        // Inconsistent AVD path (data_root = store A, canonical_avd_dir = store B) MUST be rejected!
         let canon_root = store.canonical_data_root().unwrap();
+        let bad_path_lock = InstanceLock::new(
+            DEFAULT_INSTANCE_ID,
+            canon_root.clone(),
+            other.join("avd/mandroiplayer-isolated-default.avd"),
+            4242,
+            "Mon Dec 22 10:00:00 2026".into(),
+            5620,
+        );
+        store.write_lock(&bad_path_lock).unwrap();
+        let bad_insp = store.inspect_lock(DEFAULT_INSTANCE_ID, |_| ProcessQuery::ConfirmedDead);
+        assert!(matches!(bad_insp, LockInspection::UnreadableOrCorrupt(_)), "{bad_insp:?}");
+
+        // PID reuse (different lstart) must report IdentityConflict
         let lock = InstanceLock::new(
             DEFAULT_INSTANCE_ID,
             canon_root.clone(),
@@ -1170,7 +1490,7 @@ mod tests {
         );
         store.write_lock(&lock).unwrap();
         let reused = store.inspect_lock(DEFAULT_INSTANCE_ID, |pid| {
-            Some(ProcessSnapshot {
+            ProcessQuery::Found(ProcessSnapshot {
                 pid,
                 lstart: "Mon Dec 22 11:59:59 2026".into(),
                 command: "qemu-system-aarch64 -avd mandroiplayer-isolated-default -port 5620".into(),
@@ -1178,6 +1498,13 @@ mod tests {
         });
         assert!(matches!(reused, LockInspection::IdentityConflict { .. }), "{reused:?}");
 
+        // QueryUnavailable must report QueryUnavailable (never StaleDead)
+        let unavail = store.inspect_lock(DEFAULT_INSTANCE_ID, |_| {
+            ProcessQuery::Unavailable("ps unavailable".into())
+        });
+        assert!(matches!(unavail, LockInspection::QueryUnavailable { .. }), "{unavail:?}");
+
         let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&other);
     }
 }

@@ -8,9 +8,9 @@
 //! - Safe targeted shutdown and recovery (retains lock if shutdown unconfirmed or lock corrupt)
 
 use crate::instance::{
-    allocate_managed_port, evaluate_process_identity, inspect_system_process, is_system_pid_exists,
+    allocate_managed_port, evaluate_process_identity, inspect_system_process,
     validate_isolated_avd_id, InstanceLock, InstanceProfile, IsolatedStore, LockInspection,
-    OperationMutexGuard, ProcessIdentityStatus, ProcessSnapshot, ProvisionOutcome,
+    OperationMutexGuard, ProcessIdentityStatus, ProcessQuery, ProvisionOutcome,
 };
 use crate::runtime::{RuntimeOrigin, RuntimeProbe};
 use std::collections::HashMap;
@@ -161,9 +161,7 @@ pub trait CommandRunner {
         log_path: &Path,
     ) -> Result<Box<dyn ManagedProcess>, String>;
 
-    fn inspect_process(&self, pid: u32) -> Option<ProcessSnapshot>;
-
-    fn is_owner_pid_alive(&self, pid: u32) -> bool;
+    fn inspect_process(&self, pid: u32) -> ProcessQuery;
 
     fn kill_pid(&self, pid: u32);
 
@@ -299,12 +297,8 @@ impl CommandRunner for SystemRunner {
         Ok(Box::new(SystemManagedProcess { child }))
     }
 
-    fn inspect_process(&self, pid: u32) -> Option<ProcessSnapshot> {
+    fn inspect_process(&self, pid: u32) -> ProcessQuery {
         inspect_system_process(pid)
-    }
-
-    fn is_owner_pid_alive(&self, pid: u32) -> bool {
-        is_system_pid_exists(pid)
     }
 
     fn kill_pid(&self, pid: u32) {
@@ -366,30 +360,65 @@ pub fn verify_managed_instance_identity(
         remediation: "檢查受管資料目錄權限且不可為符號連結。".into(),
         vm_still_running: false,
     })?;
-    if lock.canonical_data_root != expected_root {
+    let expected_avd_dir = store
+        .canonical_avd_dir(&lock.avd_id)
+        .map_err(|e| LifecycleError {
+            stage: BootStage::WaitingForAdbTarget,
+            code: "AVD_PATH_INVALID",
+            message: e,
+            remediation: "檢查受管隔離 AVD 目錄權限且不可為符號連結。".into(),
+            vm_still_running: false,
+        })?;
+    let lock_root = fs::canonicalize(&lock.canonical_data_root)
+        .unwrap_or_else(|_| lock.canonical_data_root.clone());
+    let lock_avd_dir = fs::canonicalize(&lock.canonical_avd_dir)
+        .unwrap_or_else(|_| lock.canonical_avd_dir.clone());
+    if lock_root != expected_root {
         return Err(LifecycleError {
             stage: BootStage::WaitingForAdbTarget,
             code: "DATA_ROOT_MISMATCH",
             message: format!(
                 "安全目標驗證拒絕：鎖檔資料目錄 '{}' 與目前受管目錄 '{}' 不符。",
-                lock.canonical_data_root.display(),
+                lock_root.display(),
                 expected_root.display()
             ),
             remediation: "避免跨資料目錄混用同名實例。".into(),
             vm_still_running: false,
         });
     }
+    if lock_avd_dir != expected_avd_dir || !lock_avd_dir.starts_with(&expected_root) {
+        return Err(LifecycleError {
+            stage: BootStage::WaitingForAdbTarget,
+            code: "AVD_PATH_MISMATCH",
+            message: format!(
+                "安全目標驗證拒絕：鎖檔 AVD 路徑 '{}' 與受管目錄推導路徑 '{}' 不一致。",
+                lock_avd_dir.display(),
+                expected_avd_dir.display()
+            ),
+            remediation: "已保留鎖檔並拒絕任何跨目錄操作。".into(),
+            vm_still_running: false,
+        });
+    }
 
-    // Check OS process identity (PID + lstart + command + port)
+    // Check OS process identity (PID + mandatory lstart + exact command tokens)
     match evaluate_process_identity(lock, runner.inspect_process(lock.pid)) {
         ProcessIdentityStatus::AliveVerified(_) => {}
-        ProcessIdentityStatus::Dead => {
+        ProcessIdentityStatus::ConfirmedDead => {
             return Err(LifecycleError {
                 stage: BootStage::WaitingForAdbTarget,
                 code: "MANAGED_PROCESS_DEAD",
                 message: format!("受管模擬器行程（PID {}）已不存在。", lock.pid),
                 remediation: "請執行「異常安全復原」清理失效鎖檔後重新啟動。".into(),
                 vm_still_running: false,
+            });
+        }
+        ProcessIdentityStatus::QueryUnavailable(reason) => {
+            return Err(LifecycleError {
+                stage: BootStage::WaitingForAdbTarget,
+                code: "PROCESS_QUERY_UNAVAILABLE",
+                message: format!("無法取得行程快照以確認身分（{reason}），拒絕操作並保留鎖檔。"),
+                remediation: "請稍後重試，切勿在身分不明時強行關機或清鎖。".into(),
+                vm_still_running: true,
             });
         }
         ProcessIdentityStatus::IdentityMismatch(reason) => {
@@ -505,9 +534,7 @@ pub fn verify_managed_instance_identity(
     }
     let reported_path = PathBuf::from(reported_path_str);
     let canon_reported = fs::canonicalize(&reported_path).unwrap_or(reported_path);
-    let canon_expected = fs::canonicalize(&lock.canonical_avd_dir)
-        .unwrap_or_else(|_| lock.canonical_avd_dir.clone());
-    if canon_reported != canon_expected {
+    if canon_reported != expected_avd_dir || canon_reported != lock_avd_dir {
         return Err(LifecycleError {
             stage: BootStage::WaitingForAdbTarget,
             code: "ENDPOINT_PATH_MISMATCH",
@@ -515,7 +542,7 @@ pub fn verify_managed_instance_identity(
                 "安全目標驗證拒絕：{} 指向不同資料目錄 '{}'（預期 '{}'），已拒絕操作。",
                 lock.serial,
                 canon_reported.display(),
-                canon_expected.display()
+                expected_avd_dir.display()
             ),
             remediation: "該端點屬於另一份資料目錄的同名 AVD，已中止操作以防止誤關他處實例。".into(),
             vm_still_running: false,
@@ -523,6 +550,136 @@ pub fn verify_managed_instance_identity(
     }
 
     Ok(())
+}
+
+/// Truthful live state reported to the GUI asynchronously on startup/reopen/refresh.
+/// Clearly separates `RunningNotReady` (booting / offline), `Operational` (booted, e.g. game),
+/// and `PlayStoreForeground` (booted with Google Play in foreground).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveInstanceState {
+    Stopped,
+    Checking,
+    RunningNotReady {
+        lock: InstanceLock,
+        reason: String,
+    },
+    Operational {
+        lock: InstanceLock,
+        foreground: String,
+    },
+    PlayStoreForeground {
+        lock: InstanceLock,
+        foreground: String,
+    },
+    StaleDead {
+        lock: InstanceLock,
+    },
+    Error {
+        code: &'static str,
+        message: String,
+    },
+}
+
+/// Asynchronously probes the real state of a managed instance without mutating foreground apps.
+/// NEVER reports Ready/Operational when ADB is offline or `sys.boot_completed` is not `1`.
+pub fn probe_live_instance_state(
+    runner: &dyn CommandRunner,
+    probe: &RuntimeProbe,
+    store: &IsolatedStore,
+    avd_id: &str,
+    timeout: Duration,
+) -> LiveInstanceState {
+    match store.inspect_lock(avd_id, |pid| runner.inspect_process(pid)) {
+        LockInspection::NoLock => LiveInstanceState::Stopped,
+        LockInspection::StaleDead { lock } => LiveInstanceState::StaleDead { lock },
+        LockInspection::UnreadableOrCorrupt(reason) => LiveInstanceState::Error {
+            code: "LOCK_CORRUPTED_OR_UNREADABLE",
+            message: format!("受管鎖檔無法讀取或已損毀（{reason}），已保留鎖檔避免誤判存活實例。"),
+        },
+        LockInspection::QueryUnavailable { lock, reason } => LiveInstanceState::Error {
+            code: "PROCESS_QUERY_UNAVAILABLE",
+            message: format!("無法確認受管行程 PID {} 狀態（{reason}），已保留鎖檔。", lock.pid),
+        },
+        LockInspection::IdentityConflict { lock, reason } => LiveInstanceState::Error {
+            code: "PROCESS_IDENTITY_MISMATCH",
+            message: format!("鎖檔 PID {} 發生身分衝突（{reason}），已拒絕操作並保留鎖檔。", lock.pid),
+        },
+        LockInspection::ActiveManaged(lock) => {
+            let Some(adb) = probe.adb.as_deref() else {
+                return LiveInstanceState::RunningNotReady {
+                    lock,
+                    reason: "受管行程在運行中，但找不到 ADB 執行檔以核對就緒狀態。".into(),
+                };
+            };
+
+            if let Err(err) = verify_managed_instance_identity(runner, adb, store, &lock, timeout) {
+                return match err.code {
+                    "TARGET_NOT_ONLINE" | "ADB_LIST_FAILED" | "AVD_NAME_QUERY_FAILED" | "AVD_PATH_QUERY_FAILED" | "ENDPOINT_PATH_UNVERIFIED" => {
+                        LiveInstanceState::RunningNotReady {
+                            lock,
+                            reason: format!("已在運行但尚未就緒／離線（{}）", err.code),
+                        }
+                    }
+                    _ => LiveInstanceState::Error {
+                        code: err.code,
+                        message: err.message,
+                    },
+                };
+            }
+
+            // Must verify real boot completion (`sys.boot_completed=1` + `pm path android`)
+            let boot_ok = runner
+                .run(adb, &adb_args(&lock.serial, &["shell", "getprop", "sys.boot_completed"]), timeout)
+                .is_ok_and(|r| r.success && r.stdout.trim() == "1");
+            if !boot_ok {
+                return LiveInstanceState::RunningNotReady {
+                    lock,
+                    reason: "已在運行（Android 尚未完成開機）".into(),
+                };
+            }
+            let pm_ok = runner
+                .run(adb, &adb_args(&lock.serial, &["shell", "pm", "path", "android"]), timeout)
+                .is_ok_and(|r| r.success && r.stdout.contains("package:"));
+            if !pm_ok {
+                return LiveInstanceState::RunningNotReady {
+                    lock,
+                    reason: "已在運行（套件管理服務尚未就緒）".into(),
+                };
+            }
+
+            // Inspect current foreground WITHOUT switching away from user's active game!
+            let focus = runner
+                .run(adb, &adb_args(&lock.serial, &["shell", "dumpsys", "window"]), timeout)
+                .ok()
+                .and_then(|r| if r.success { extract_focus_line(&r.stdout) } else { None })
+                .or_else(|| {
+                    runner
+                        .run(adb, &adb_args(&lock.serial, &["shell", "dumpsys", "activity", "activities"]), timeout)
+                        .ok()
+                        .and_then(|r| if r.success { extract_resumed_activity(&r.stdout) } else { None })
+                })
+                .unwrap_or_default();
+
+            if !is_interactive_foreground(&focus, true) {
+                return LiveInstanceState::RunningNotReady {
+                    lock,
+                    reason: "已在運行（前景畫面尚未就緒）".into(),
+                };
+            }
+
+            if is_play_or_signin_foreground(&focus) {
+                LiveInstanceState::PlayStoreForeground {
+                    lock,
+                    foreground: focus,
+                }
+            } else {
+                LiveInstanceState::Operational {
+                    lock,
+                    foreground: focus,
+                }
+            }
+        }
+    }
 }
 
 /// Checks `com.android.vending` and `com.google.android.gms` installed + enabled on verified managed instance.
@@ -759,19 +916,14 @@ where
     let started_at = Instant::now();
     on_stage(BootStage::Preflight, "取得操作互斥鎖並檢查環境與隔離配置…");
 
-    let _op_guard = OperationMutexGuard::try_acquire(
-        store,
-        &profile_in.id,
-        "bootstrap",
-        |pid| runner.is_owner_pid_alive(pid),
-    )
-    .map_err(|e| LifecycleError {
-        stage: BootStage::Preflight,
-        code: "OPERATION_IN_PROGRESS",
-        message: e,
-        remediation: "請等待既有啟動或復原動作結束後再試。".into(),
-        vm_still_running: false,
-    })?;
+    let _op_guard = OperationMutexGuard::try_acquire(store, &profile_in.id, "bootstrap")
+        .map_err(|e| LifecycleError {
+            stage: BootStage::Preflight,
+            code: "OPERATION_IN_PROGRESS",
+            message: e,
+            remediation: "請等待既有啟動或復原動作結束後再試。".into(),
+            vm_still_running: false,
+        })?;
 
     if !probe.is_bootable() {
         let summary = probe.error_summary().join("；");
@@ -822,8 +974,20 @@ where
                 stage: BootStage::Preflight,
                 code: "LOCK_CORRUPTED_OR_UNREADABLE",
                 message: format!("既有受管鎖檔無法讀取或已損毀（{reason}），為避免誤判存活實例已拒絕自動覆蓋。"),
-                remediation: "請先確認無殘留受管模擬器行程後，再檢視或人工處置該隔離目錄鎖檔。".into(),
+                remediation: "請先確認無殘留受管模擬器行程後，再人工移除損毀鎖檔（使用者資料 userdata-qemu.img 會完整保留）。".into(),
                 vm_still_running: false,
+            });
+        }
+        LockInspection::QueryUnavailable { lock, reason } => {
+            return Err(LifecycleError {
+                stage: BootStage::Preflight,
+                code: "PROCESS_QUERY_UNAVAILABLE",
+                message: format!(
+                    "無法查詢既有鎖檔行程 PID {} 狀態（{reason}），拒絕假設其已退出並保留鎖檔。",
+                    lock.pid
+                ),
+                remediation: "請稍後重試或確認系統程序查詢工具可用。".into(),
+                vm_still_running: true,
             });
         }
         LockInspection::IdentityConflict { lock, reason } => {
@@ -831,10 +995,10 @@ where
                 stage: BootStage::Preflight,
                 code: "PROCESS_IDENTITY_MISMATCH",
                 message: format!(
-                    "既有鎖檔 PID {} 身分衝突（{reason}），已拒絕自動覆蓋或終止該行程。",
+                    "既有鎖檔 PID {} 身分衝突（{reason}），已拒絕自動覆蓋、清鎖或終止該行程。",
                     lock.pid
                 ),
-                remediation: "請執行「異常安全復原」在驗明端點非本實例後再安全清鎖。".into(),
+                remediation: "請人工確認該隔離裝置未在背景運行後再處理鎖檔（使用者資料會保留）。".into(),
                 vm_still_running: false,
             });
         }
@@ -952,10 +1116,28 @@ where
                 })?;
 
             let spawned_pid = proc_handle.pid();
-            let lstart = runner
-                .inspect_process(spawned_pid)
-                .map(|p| p.lstart)
-                .unwrap_or_default();
+            let mut lstart_opt = None;
+            for _ in 0..3 {
+                if let ProcessQuery::Found(snap) = runner.inspect_process(spawned_pid) {
+                    if !snap.lstart.trim().is_empty() {
+                        lstart_opt = Some(snap.lstart);
+                        break;
+                    }
+                }
+                runner.sleep(Duration::from_millis(20));
+            }
+            let Some(lstart) = lstart_opt else {
+                proc_handle.terminate();
+                return Err(LifecycleError {
+                    stage: BootStage::LaunchingProcess,
+                    code: "PROCESS_START_TIME_UNAVAILABLE",
+                    message: format!(
+                        "無法取得新啟動模擬器（PID {spawned_pid}）的程序啟動時間（process_lstart），已立即終止子行程且不寫入無效鎖檔。"
+                    ),
+                    remediation: "確認系統 /bin/ps 可正常查詢行程後重試。".into(),
+                    vm_still_running: false,
+                });
+            };
             let canon_root = store.canonical_data_root().map_err(|e| {
                 proc_handle.terminate();
                 LifecycleError {
@@ -966,8 +1148,16 @@ where
                     vm_still_running: false,
                 }
             })?;
-            let avd_dir = store.avd_dir(&profile.id).unwrap();
-            let canon_avd_dir = fs::canonicalize(&avd_dir).unwrap_or(avd_dir);
+            let canon_avd_dir = store.canonical_avd_dir(&profile.id).map_err(|e| {
+                proc_handle.terminate();
+                LifecycleError {
+                    stage: BootStage::LaunchingProcess,
+                    code: "AVD_PATH_INVALID",
+                    message: e,
+                    remediation: "確認受管隔離 AVD 目錄有效且不含符號連結。".into(),
+                    vm_still_running: false,
+                }
+            })?;
 
             let new_lock = InstanceLock::new(
                 &profile.id,
@@ -1004,7 +1194,7 @@ where
             child.terminate();
         }
         match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
-            ProcessIdentityStatus::Dead => {
+            ProcessIdentityStatus::ConfirmedDead => {
                 let _ = store.clear_lock_and_avd_stale_locks(&profile.id);
                 false
             }
@@ -1026,7 +1216,7 @@ where
             if let Some(exit_status) = child.try_exit_status() {
                 if matches!(
                     evaluate_process_identity(&lock, runner.inspect_process(lock.pid)),
-                    ProcessIdentityStatus::Dead
+                    ProcessIdentityStatus::ConfirmedDead
                 ) {
                     let _ = store.clear_lock_and_avd_stale_locks(&profile.id);
                 }
@@ -1049,6 +1239,7 @@ where
                         | "ENDPOINT_PATH_MISMATCH"
                         | "PROCESS_IDENTITY_MISMATCH"
                         | "DATA_ROOT_MISMATCH"
+                        | "AVD_PATH_MISMATCH"
                 ) =>
             {
                 let still_alive = cleanup_new_child_on_fatal(&mut newly_spawned_child);
@@ -1057,14 +1248,12 @@ where
             }
             Err(_) => {
                 if Instant::now() >= adb_deadline {
-                    // ADB timeout does NOT imply process is dead: if reconnecting, preserve VM & lock;
-                    // if newly spawned, retain lock unless termination is confirmed dead!
                     let still_alive = if reconnected {
                         true
                     } else {
-                        matches!(
+                        !matches!(
                             evaluate_process_identity(&lock, runner.inspect_process(lock.pid)),
-                            ProcessIdentityStatus::AliveVerified(_)
+                            ProcessIdentityStatus::ConfirmedDead
                         )
                     };
                     return Err(LifecycleError {
@@ -1095,7 +1284,7 @@ where
             if let Some(exit_status) = child.try_exit_status() {
                 if matches!(
                     evaluate_process_identity(&lock, runner.inspect_process(lock.pid)),
-                    ProcessIdentityStatus::Dead
+                    ProcessIdentityStatus::ConfirmedDead
                 ) {
                     let _ = store.clear_lock_and_avd_stale_locks(&profile.id);
                 }
@@ -1259,18 +1448,14 @@ pub fn safe_shutdown(
         vm_still_running: false,
     })?;
 
-    let _op_guard = OperationMutexGuard::try_acquire(
-        store,
-        avd_id,
-        "shutdown",
-        |pid| runner.is_owner_pid_alive(pid),
-    )
-    .map_err(|e| LifecycleError {
-        stage: BootStage::Stopping,
-        code: "OPERATION_IN_PROGRESS",
-        message: e,
-        remediation: "請等待其他操作結束後再執行安全關機。".into(),
-        vm_still_running: true,
+    let _op_guard = OperationMutexGuard::try_acquire(store, avd_id, "shutdown").map_err(|e| {
+        LifecycleError {
+            stage: BootStage::Stopping,
+            code: "OPERATION_IN_PROGRESS",
+            message: e,
+            remediation: "請等待其他操作結束後再執行安全關機。".into(),
+            vm_still_running: true,
+        }
     })?;
 
     let lock = match store.read_lock(avd_id) {
@@ -1281,20 +1466,33 @@ pub fn safe_shutdown(
                 stage: BootStage::Stopping,
                 code: "LOCK_CORRUPTED_OR_UNREADABLE",
                 message: format!("無法驗證鎖檔身分（{e}），已保留鎖檔並拒絕關機操作。"),
-                remediation: "請先人工確認無殘留受管行程，避免誤關其他模擬器。".into(),
+                remediation: "請先人工確認無殘留受管行程，避免誤關其他模擬器（使用者資料會保留）。".into(),
                 vm_still_running: false,
             })
         }
     };
 
-    // Step 1: Verify OS process identity BEFORE any kill attempt
+    // Step 1: Verify OS process identity BEFORE any kill attempt.
+    // Strictly distinguish `ConfirmedDead` from `QueryUnavailable` and `IdentityMismatch`!
     match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
-        ProcessIdentityStatus::Dead => {
+        ProcessIdentityStatus::ConfirmedDead => {
             let removed = store.clear_lock_and_avd_stale_locks(avd_id).unwrap_or(0);
             return Ok(format!(
-                "受管行程（PID {}）已提前退出，已安全清理 {} 筆失效鎖檔。",
+                "受管行程（PID {}）已確認退出，已安全清理 {} 筆失效鎖檔。",
                 lock.pid, removed
             ));
+        }
+        ProcessIdentityStatus::QueryUnavailable(reason) => {
+            return Err(LifecycleError {
+                stage: BootStage::Stopping,
+                code: "PROCESS_QUERY_UNAVAILABLE",
+                message: format!(
+                    "無法取得 PID {} 行程快照以確認身分（{reason}），已拒絕關機並保留鎖檔。",
+                    lock.pid
+                ),
+                remediation: "請確認系統程序查詢工具可用後重試，切勿在身分不明時送訊號或清鎖。".into(),
+                vm_still_running: true,
+            });
         }
         ProcessIdentityStatus::IdentityMismatch(reason) => {
             return Err(LifecycleError {
@@ -1311,7 +1509,7 @@ pub fn safe_shutdown(
         ProcessIdentityStatus::AliveVerified(_) => {}
     }
 
-    // Step 2: Verify ADB endpoint identity (name + canonical path) BEFORE sending `emu kill`
+    // Step 2: Verify ADB endpoint identity (name + independently derived canonical path) BEFORE sending stop.
     let Some(adb) = probe.adb.as_deref() else {
         return Err(LifecycleError {
             stage: BootStage::Stopping,
@@ -1324,61 +1522,131 @@ pub fn safe_shutdown(
 
     match verify_managed_instance_identity(runner, adb, store, &lock, timeouts.command_timeout) {
         Ok(()) => {
-            let _ = runner.run(
-                adb,
-                &adb_args(&lock.serial, &["emu", "kill"]),
-                timeouts.command_timeout,
-            );
+            // Re-verify OS process identity immediately before issuing `emu kill`
+            match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
+                ProcessIdentityStatus::AliveVerified(_) => {
+                    let _ = runner.run(
+                        adb,
+                        &adb_args(&lock.serial, &["emu", "kill"]),
+                        timeouts.command_timeout,
+                    );
+                }
+                ProcessIdentityStatus::ConfirmedDead => {}
+                ProcessIdentityStatus::QueryUnavailable(reason) => {
+                    return Err(LifecycleError {
+                        stage: BootStage::Stopping,
+                        code: "PROCESS_QUERY_UNAVAILABLE",
+                        message: format!(
+                            "下達 emu kill 前重驗 PID {} 快照失敗（{reason}），已中止停止並保留鎖檔。",
+                            lock.pid
+                        ),
+                        remediation: "請稍後重試安全關機。".into(),
+                        vm_still_running: true,
+                    });
+                }
+                ProcessIdentityStatus::IdentityMismatch(reason) => {
+                    return Err(LifecycleError {
+                        stage: BootStage::Stopping,
+                        code: "PROCESS_IDENTITY_MISMATCH",
+                        message: format!(
+                            "下達 emu kill 前重驗 PID {} 身分失敗（{reason}），已中止停止並保留鎖檔。",
+                            lock.pid
+                        ),
+                        remediation: "已中止操作以防止誤關其他行程。".into(),
+                        vm_still_running: false,
+                    });
+                }
+            }
         }
-        Err(err)
-            if matches!(
-                err.code,
-                "TARGET_IDENTITY_MISMATCH"
-                    | "ENDPOINT_PATH_MISMATCH"
-                    | "PROCESS_IDENTITY_MISMATCH"
-                    | "DATA_ROOT_MISMATCH"
-                    | "ENDPOINT_PATH_UNVERIFIED"
-            ) =>
-        {
-            // Strictly refuse to send emu kill OR kill PID when endpoint identity conflicts!
+        // ONLY genuine ADB offline (`TARGET_NOT_ONLINE`, after `adb devices -l` succeeded cleanly)
+        // may fall back to SIGTERM, and ONLY after freshly re-verifying full OS process identity!
+        // Query failures (`AVD_PATH_QUERY_FAILED`, `AVD_NAME_QUERY_FAILED`, `ADB_LIST_FAILED`),
+        // dead/missing snapshots, or identity conflicts MUST NEVER fall back to SIGTERM!
+        Err(err) if err.code == "TARGET_NOT_ONLINE" => {
+            match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
+                ProcessIdentityStatus::AliveVerified(_) => {
+                    runner.kill_pid(lock.pid);
+                }
+                ProcessIdentityStatus::ConfirmedDead => {
+                    // Process exited cleanly on its own — proceed to Step 3 lock cleanup without sending SIGTERM
+                }
+                ProcessIdentityStatus::QueryUnavailable(reason) => {
+                    return Err(LifecycleError {
+                        stage: BootStage::Stopping,
+                        code: "PROCESS_QUERY_UNAVAILABLE",
+                        message: format!(
+                            "端點離線且重驗 PID {} 快照失敗（{reason}），拒絕發送 SIGTERM 並保留鎖檔。",
+                            lock.pid
+                        ),
+                        remediation: "請稍後重試，身分不明時絕不發送終止訊號。".into(),
+                        vm_still_running: true,
+                    });
+                }
+                ProcessIdentityStatus::IdentityMismatch(reason) => {
+                    return Err(LifecycleError {
+                        stage: BootStage::Stopping,
+                        code: "PROCESS_IDENTITY_MISMATCH",
+                        message: format!(
+                            "端點離線且重驗 PID {} 身分失敗（{reason}），拒絕發送 SIGTERM 並保留鎖檔。",
+                            lock.pid
+                        ),
+                        remediation: "目標 PID 非受管實例，已拒絕發送終止訊號。".into(),
+                        vm_still_running: false,
+                    });
+                }
+            }
+        }
+        Err(err) => {
+            // Strictly refuse ANY stop signal (`emu kill` or `SIGTERM`) on query errors,
+            // path verification errors, missing snapshots, or identity mismatches!
             return Err(err);
-        }
-        Err(_) => {
-            // Process is AliveVerified (same PID + lstart + avd_id + port) but ADB isn't online yet
-            // (e.g., hung during early boot) -> send SIGTERM ONLY to our verified PID.
-            runner.kill_pid(lock.pid);
         }
     }
 
-    // Step 3: Wait until process is strictly confirmed Dead; NEVER delete lock if still alive!
+    // Step 3: Wait until process is strictly confirmed Dead; NEVER delete lock if still alive or query unavailable!
     let deadline = Instant::now() + timeouts.shutdown_timeout;
     loop {
         match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
-            ProcessIdentityStatus::Dead => break,
+            ProcessIdentityStatus::ConfirmedDead => break,
             ProcessIdentityStatus::IdentityMismatch(_) => {
-                // Original PID died and another unrelated process took its PID -> original is dead!
+                // Original verified PID (which we just stopped) exited and another unrelated process took its PID
                 break;
+            }
+            ProcessIdentityStatus::QueryUnavailable(reason) => {
+                if Instant::now() >= deadline {
+                    return Err(LifecycleError {
+                        stage: BootStage::Stopping,
+                        code: "SHUTDOWN_UNCONFIRMED",
+                        message: format!(
+                            "等待受管模擬器（PID {}，{}）退出期間無法查詢行程狀態（{reason}），未確認退出並已保留鎖檔。",
+                            lock.pid, lock.serial
+                        ),
+                        remediation: "請確認程序查詢正常後再執行安全關機，勿直接刪除鎖檔。".into(),
+                        vm_still_running: true,
+                    });
+                }
+                runner.sleep(timeouts.poll_interval);
             }
             ProcessIdentityStatus::AliveVerified(_) => {
                 if Instant::now() >= deadline {
+                    // Re-verified AliveVerified right here before sending SIGTERM
                     runner.kill_pid(lock.pid);
                     runner.sleep(Duration::from_millis(400));
-                    if matches!(
-                        evaluate_process_identity(&lock, runner.inspect_process(lock.pid)),
-                        ProcessIdentityStatus::AliveVerified(_)
-                    ) {
-                        return Err(LifecycleError {
-                            stage: BootStage::Stopping,
-                            code: "SHUTDOWN_UNCONFIRMED",
-                            message: format!(
-                                "等待受管模擬器（PID {}，{}）退出逾時，未確認行程已結束，已保留鎖檔。",
-                                lock.pid, lock.serial
-                            ),
-                            remediation: "請稍後再次點選「安全關機」，勿直接刪除鎖檔。".into(),
-                            vm_still_running: true,
-                        });
+                    match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
+                        ProcessIdentityStatus::ConfirmedDead => break,
+                        _ => {
+                            return Err(LifecycleError {
+                                stage: BootStage::Stopping,
+                                code: "SHUTDOWN_UNCONFIRMED",
+                                message: format!(
+                                    "等待受管模擬器（PID {}，{}）退出逾時，未確認行程已結束，已保留鎖檔。",
+                                    lock.pid, lock.serial
+                                ),
+                                remediation: "請稍後再次點選「安全關機」，勿直接刪除鎖檔。".into(),
+                                vm_still_running: true,
+                            });
+                        }
                     }
-                    break;
                 }
                 runner.sleep(timeouts.poll_interval);
             }
@@ -1401,10 +1669,10 @@ pub fn safe_shutdown(
 }
 
 /// Safe recovery:
-/// - Acquires atomic operation mutex
-/// - NEVER treats corrupt/unreadable locks as dead (reports error & retains lock)
-/// - NEVER kills foreign/reused PIDs on identity conflict
-/// - ONLY cleans locks when process is verified Dead (or shuts down an ActiveManaged VM safely)
+/// - Acquires OS-level atomic `flock` operation mutex
+/// - NEVER deletes locks when identity is unknown (corrupt/legacy lock, missing fields/lstart,
+///   query unavailable, or PID identity conflict)
+/// - ONLY cleans locks when process is strictly `ConfirmedDead` or no managed lock exists
 pub fn safe_recover(
     runner: &dyn CommandRunner,
     probe: &RuntimeProbe,
@@ -1428,85 +1696,40 @@ pub fn safe_recover(
         LockInspection::UnreadableOrCorrupt(reason) => Err(LifecycleError {
             stage: BootStage::Preflight,
             code: "LOCK_CORRUPTED_OR_UNREADABLE",
-            message: format!("鎖檔無法讀取或損毀（{reason}），不足以判斷原實例已退出，已保留鎖檔。"),
-            remediation: "請先人工確認無該隔離目錄之模擬器行程後，再移除損毀鎖檔。".into(),
+            message: format!("鎖檔無法讀取、缺欄或屬舊版無 UID 格式（{reason}），不足以確認原實例已退出，已保留所有鎖檔。"),
+            remediation: "請先人工確認無該隔離目錄之模擬器行程後，再移除該實例之 runtime.lock（userdata-qemu.img 資料完整保留）。".into(),
             vm_still_running: false,
         }),
-        LockInspection::IdentityConflict { lock, reason } => {
-            let _op_guard = OperationMutexGuard::try_acquire(
-                store,
-                avd_id,
-                "recover",
-                |pid| runner.is_owner_pid_alive(pid),
-            )
-            .map_err(|e| LifecycleError {
-                stage: BootStage::Preflight,
-                code: "OPERATION_IN_PROGRESS",
-                message: e,
-                remediation: "請等待其他操作完成後重試。".into(),
-                vm_still_running: false,
-            })?;
-
-            // Never kill the foreign/reused PID! Only clear our lockfile if our endpoint is NOT our AVD.
-            if let Some(adb) = probe.adb.as_deref() {
-                if let Ok(path_res) = runner.run(
-                    adb,
-                    &adb_args(&lock.serial, &["emu", "avd", "path"]),
-                    timeouts.command_timeout,
-                ) {
-                    let rep = path_res
-                        .stdout
-                        .lines()
-                        .map(str::trim)
-                        .find(|l| !l.is_empty() && *l != "OK")
-                        .unwrap_or("");
-                    if !rep.is_empty() {
-                        let canon_rep = fs::canonicalize(rep).unwrap_or_else(|_| PathBuf::from(rep));
-                        let canon_exp = fs::canonicalize(&lock.canonical_avd_dir)
-                            .unwrap_or_else(|_| lock.canonical_avd_dir.clone());
-                        if canon_rep == canon_exp {
-                            return Err(LifecycleError {
-                                stage: BootStage::Preflight,
-                                code: "INSTANCE_STILL_ACTIVE_ON_ENDPOINT",
-                                message: format!(
-                                    "雖然 PID {} 身分衝突（{reason}），但 {} 仍指向本受管 AVD，拒絕直接清鎖。",
-                                    lock.pid, lock.serial
-                                ),
-                                remediation: "請確認實例狀態後再操作。".into(),
-                                vm_still_running: true,
-                            });
-                        }
-                    }
-                }
-            }
-            let removed = store
-                .clear_lock_and_avd_stale_locks(avd_id)
-                .map_err(|e| LifecycleError {
-                    stage: BootStage::Preflight,
-                    code: "RECOVERY_FAILED",
-                    message: e,
-                    remediation: "檢查隔離目錄權限與符號連結。".into(),
-                    vm_still_running: false,
-                })?;
-            Ok(format!(
-                "安全復原完成：原 PID {} 已被他處重用（未觸碰該行程），確認端點非本實例後已清理 {} 筆過期鎖檔並保留使用者資料。",
-                lock.pid, removed
-            ))
-        }
+        LockInspection::QueryUnavailable { lock, reason } => Err(LifecycleError {
+            stage: BootStage::Preflight,
+            code: "PROCESS_QUERY_UNAVAILABLE",
+            message: format!(
+                "無法取得受管行程 PID {} 快照（{reason}），身分未明禁止清除管理鎖與 QEMU 鎖。",
+                lock.pid
+            ),
+            remediation: "請確認系統程序查詢工具可用後重試，切勿在查詢失敗時誤判已退出。".into(),
+            vm_still_running: true,
+        }),
+        LockInspection::IdentityConflict { lock, reason } => Err(LifecycleError {
+            stage: BootStage::Preflight,
+            code: "PROCESS_IDENTITY_MISMATCH",
+            message: format!(
+                "PID {} 發生身分衝突（{reason}），無法確認原受管實例與端點歸屬，已拒絕觸碰該行程並保留所有管理鎖與 QEMU 鎖。",
+                lock.pid
+            ),
+            remediation: "請先人工確認無屬於此隔離資料目錄的模擬器在運行，再處理鎖檔（不會遺失使用者資料）。".into(),
+            vm_still_running: false,
+        }),
         LockInspection::NoLock => {
-            let _op_guard = OperationMutexGuard::try_acquire(
-                store,
-                avd_id,
-                "recover",
-                |pid| runner.is_owner_pid_alive(pid),
-            )
-            .map_err(|e| LifecycleError {
-                stage: BootStage::Preflight,
-                code: "OPERATION_IN_PROGRESS",
-                message: e,
-                remediation: "請等待其他操作完成後重試。".into(),
-                vm_still_running: false,
-            })?;
+            let _op_guard = OperationMutexGuard::try_acquire(store, avd_id, "recover").map_err(
+                |e| LifecycleError {
+                    stage: BootStage::Preflight,
+                    code: "OPERATION_IN_PROGRESS",
+                    message: e,
+                    remediation: "請等待其他操作完成後重試。".into(),
+                    vm_still_running: false,
+                },
+            )?;
             let removed = store
                 .clear_lock_and_avd_stale_locks(avd_id)
                 .map_err(|e| LifecycleError {
@@ -1521,19 +1744,15 @@ pub fn safe_recover(
             ))
         }
         LockInspection::StaleDead { lock } => {
-            let _op_guard = OperationMutexGuard::try_acquire(
-                store,
-                avd_id,
-                "recover",
-                |pid| runner.is_owner_pid_alive(pid),
-            )
-            .map_err(|e| LifecycleError {
-                stage: BootStage::Preflight,
-                code: "OPERATION_IN_PROGRESS",
-                message: e,
-                remediation: "請等待其他操作完成後重試。".into(),
-                vm_still_running: false,
-            })?;
+            let _op_guard = OperationMutexGuard::try_acquire(store, avd_id, "recover").map_err(
+                |e| LifecycleError {
+                    stage: BootStage::Preflight,
+                    code: "OPERATION_IN_PROGRESS",
+                    message: e,
+                    remediation: "請等待其他操作完成後重試。".into(),
+                    vm_still_running: false,
+                },
+            )?;
             let removed = store
                 .clear_lock_and_avd_stale_locks(avd_id)
                 .map_err(|e| LifecycleError {
@@ -1544,10 +1763,78 @@ pub fn safe_recover(
                     vm_still_running: false,
                 })?;
             Ok(format!(
-                "安全復原完成：已確認前次受管行程（PID {}）已退出，清理 {} 筆失效鎖檔並保留使用者資料。",
+                "安全復原完成：已確認前次受管行程（PID {}）確實退出，清理 {} 筆失效鎖檔並保留使用者資料。",
                 lock.pid, removed
             ))
         }
+    }
+}
+
+// ============================================================================
+// Strict `wm size` / `wm density` Effective Value & Orientation Parsers
+// ============================================================================
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WmSizeState {
+    pub physical: Option<(u32, u32)>,
+    pub override_size: Option<(u32, u32)>,
+}
+
+impl WmSizeState {
+    /// Returns the actual effective display size: `Override size` when present, otherwise `Physical size`.
+    pub fn effective(&self) -> Option<(u32, u32)> {
+        self.override_size.or(self.physical)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WmDensityState {
+    pub physical: Option<u32>,
+    pub override_density: Option<u32>,
+}
+
+impl WmDensityState {
+    pub fn effective(&self) -> Option<u32> {
+        self.override_density.or(self.physical)
+    }
+}
+
+fn parse_wxh(val: &str) -> Option<(u32, u32)> {
+    let (w, h) = val.trim().split_once('x')?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+}
+
+pub fn parse_wm_size(output: &str) -> WmSizeState {
+    let mut physical = None;
+    let mut override_size = None;
+    for line in output.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Physical size:") {
+            physical = parse_wxh(rest);
+        } else if let Some(rest) = t.strip_prefix("Override size:") {
+            override_size = parse_wxh(rest);
+        }
+    }
+    WmSizeState {
+        physical,
+        override_size,
+    }
+}
+
+pub fn parse_wm_density(output: &str) -> WmDensityState {
+    let mut physical = None;
+    let mut override_density = None;
+    for line in output.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Physical density:") {
+            physical = rest.trim().parse().ok();
+        } else if let Some(rest) = t.strip_prefix("Override density:") {
+            override_density = rest.trim().parse().ok();
+        }
+    }
+    WmDensityState {
+        physical,
+        override_density,
     }
 }
 
@@ -1609,6 +1896,7 @@ pub fn apply_managed_display(
         }
     }
 
+    // Verify ACTUAL effective size (`Override size` takes precedence over `Physical size`!)
     let size_check = runner
         .run(adb, &adb_args(&lock.serial, &["shell", "wm", "size"]), timeout)
         .map_err(|e| LifecycleError {
@@ -1618,21 +1906,92 @@ pub fn apply_managed_display(
             remediation: "請稍後重試。".into(),
             vm_still_running: true,
         })?;
-    if !size_check.stdout.contains(&size_arg) {
+    if !size_check.success {
         return Err(LifecycleError {
             stage: BootStage::Ready,
             code: "DISPLAY_VERIFY_FAILED",
-            message: format!("解析度驗證失敗：裝置未回報 {size_arg}。"),
-            remediation: "部分系統視窗可能延遲套用，請重新檢視顯示狀態。".into(),
+            message: format!("查詢 wm size 失敗：{}", size_check.stderr),
+            remediation: "確認受管裝置連線正常。".into(),
+            vm_still_running: true,
+        });
+    }
+    let parsed_size = parse_wm_size(&size_check.stdout);
+    let Some((eff_w, eff_h)) = parsed_size.effective() else {
+        return Err(LifecycleError {
+            stage: BootStage::Ready,
+            code: "DISPLAY_VERIFY_FAILED",
+            message: format!("無法解析 wm size 輸出：{}", size_check.stdout),
+            remediation: "請稍後重試。".into(),
+            vm_still_running: true,
+        });
+    };
+    if (eff_w, eff_h) != (target_w, target_h) {
+        return Err(LifecycleError {
+            stage: BootStage::Ready,
+            code: "DISPLAY_VERIFY_FAILED",
+            message: format!(
+                "解析度驗證失敗：要求 {target_w}x{target_h}，但實際生效值為 {eff_w}x{eff_h}（Physical={:?}, Override={:?}）。",
+                parsed_size.physical, parsed_size.override_size
+            ),
+            remediation: "若存在殘留 Override size，請先執行「還原顯示」或重新套用。".into(),
+            vm_still_running: true,
+        });
+    }
+
+    // Verify orientation & rotation actually took effect
+    let accel_res = runner
+        .run(
+            adb,
+            &adb_args(&lock.serial, &["shell", "settings", "get", "system", "accelerometer_rotation"]),
+            timeout,
+        )
+        .map_err(|e| LifecycleError {
+            stage: BootStage::Ready,
+            code: "ROTATION_VERIFY_FAILED",
+            message: format!("查詢自動旋轉狀態失敗：{e}"),
+            remediation: "請稍後重試。".into(),
+            vm_still_running: true,
+        })?;
+    let rot_res = runner
+        .run(
+            adb,
+            &adb_args(&lock.serial, &["shell", "settings", "get", "system", "user_rotation"]),
+            timeout,
+        )
+        .map_err(|e| LifecycleError {
+            stage: BootStage::Ready,
+            code: "ROTATION_VERIFY_FAILED",
+            message: format!("查詢螢幕方向狀態失敗：{e}"),
+            remediation: "請稍後重試。".into(),
+            vm_still_running: true,
+        })?;
+    let actual_accel = accel_res.stdout.trim();
+    let actual_rot = rot_res.stdout.trim();
+    let orientation_dims_ok = if landscape { eff_w > eff_h } else { eff_h > eff_w };
+    if !accel_res.success
+        || !rot_res.success
+        || actual_accel != "0"
+        || actual_rot != rotation_arg
+        || !orientation_dims_ok
+    {
+        return Err(LifecycleError {
+            stage: BootStage::Ready,
+            code: "ROTATION_VERIFY_FAILED",
+            message: format!(
+                "方向／旋轉驗證失敗：預期 accelerometer_rotation=0, user_rotation={rotation_arg}（{}），實際 accel='{actual_accel}', user_rotation='{actual_rot}', 尺寸={eff_w}x{eff_h}。",
+                if landscape { "橫向" } else { "直向" }
+            ),
+            remediation: "部分前景應用可能鎖定螢幕方向，請切回桌面後重試。".into(),
             vm_still_running: true,
         });
     }
 
     Ok(format!(
-        "已於受管裝置 {} 套用 {}（{}）",
+        "已於受管裝置 {} 套用並驗證 {}（{}，user_rotation={}）",
         lock.serial,
         size_arg,
-        if landscape { "橫向" } else { "直向" }
+        if landscape { "橫向" } else { "直向" },
+        actual_rot
     ))
 }
 
@@ -1646,6 +2005,7 @@ pub fn reset_managed_display(
     verify_managed_instance_identity(runner, adb, store, lock, timeout)?;
     for args in [
         vec!["shell", "wm", "size", "reset"],
+        vec!["shell", "wm", "density", "reset"],
         vec!["shell", "settings", "put", "system", "user_rotation", "0"],
         vec!["shell", "settings", "put", "system", "accelerometer_rotation", "1"],
     ] {
@@ -1668,7 +2028,106 @@ pub fn reset_managed_display(
             });
         }
     }
-    Ok(format!("已還原受管裝置 {} 原始解析度與自動旋轉。", lock.serial))
+
+    // Verify Override size & Override density are completely removed and rotation restored
+    let size_check = runner
+        .run(adb, &adb_args(&lock.serial, &["shell", "wm", "size"]), timeout)
+        .map_err(|e| LifecycleError {
+            stage: BootStage::Ready,
+            code: "DISPLAY_RESET_VERIFY_FAILED",
+            message: format!("還原後查詢 wm size 失敗：{e}"),
+            remediation: "請稍後重試。".into(),
+            vm_still_running: true,
+        })?;
+    let parsed_size = parse_wm_size(&size_check.stdout);
+    if !size_check.success || parsed_size.override_size.is_some() || parsed_size.physical.is_none() {
+        return Err(LifecycleError {
+            stage: BootStage::Ready,
+            code: "DISPLAY_RESET_VERIFY_FAILED",
+            message: format!(
+                "還原顯示驗證失敗：仍殘留 Override size 或無有效 Physical size（Physical={:?}, Override={:?}）。",
+                parsed_size.physical, parsed_size.override_size
+            ),
+            remediation: "請重新點選「還原顯示」或重啟受管裝置。".into(),
+            vm_still_running: true,
+        });
+    }
+
+    let density_check = runner
+        .run(adb, &adb_args(&lock.serial, &["shell", "wm", "density"]), timeout)
+        .map_err(|e| LifecycleError {
+            stage: BootStage::Ready,
+            code: "DISPLAY_RESET_VERIFY_FAILED",
+            message: format!("還原後查詢 wm density 失敗：{e}"),
+            remediation: "請稍後重試。".into(),
+            vm_still_running: true,
+        })?;
+    let parsed_density = parse_wm_density(&density_check.stdout);
+    if !density_check.success
+        || parsed_density.override_density.is_some()
+        || parsed_density.effective().is_none()
+    {
+        return Err(LifecycleError {
+            stage: BootStage::Ready,
+            code: "DISPLAY_RESET_VERIFY_FAILED",
+            message: format!(
+                "還原密度驗證失敗：仍殘留 Override density 或無有效密度（Physical={:?}, Override={:?}）。",
+                parsed_density.physical, parsed_density.override_density
+            ),
+            remediation: "請重新點選「還原顯示」。".into(),
+            vm_still_running: true,
+        });
+    }
+
+    let accel_res = runner
+        .run(
+            adb,
+            &adb_args(&lock.serial, &["shell", "settings", "get", "system", "accelerometer_rotation"]),
+            timeout,
+        )
+        .map_err(|e| LifecycleError {
+            stage: BootStage::Ready,
+            code: "DISPLAY_RESET_VERIFY_FAILED",
+            message: format!("還原後查詢自動旋轉失敗：{e}"),
+            remediation: "請稍後重試。".into(),
+            vm_still_running: true,
+        })?;
+    let rot_res = runner
+        .run(
+            adb,
+            &adb_args(&lock.serial, &["shell", "settings", "get", "system", "user_rotation"]),
+            timeout,
+        )
+        .map_err(|e| LifecycleError {
+            stage: BootStage::Ready,
+            code: "DISPLAY_RESET_VERIFY_FAILED",
+            message: format!("還原後查詢方向失敗：{e}"),
+            remediation: "請稍後重試。".into(),
+            vm_still_running: true,
+        })?;
+    if !accel_res.success
+        || !rot_res.success
+        || accel_res.stdout.trim() != "1"
+        || rot_res.stdout.trim() != "0"
+    {
+        return Err(LifecycleError {
+            stage: BootStage::Ready,
+            code: "DISPLAY_RESET_VERIFY_FAILED",
+            message: format!(
+                "還原旋轉設定驗證失敗（accel='{}', user_rotation='{}'）。",
+                accel_res.stdout.trim(),
+                rot_res.stdout.trim()
+            ),
+            remediation: "請重新執行還原顯示。".into(),
+            vm_still_running: true,
+        });
+    }
+
+    Ok(format!(
+        "已還原受管裝置 {} 原始解析度（Physical {:?}，無 Override）與自動旋轉。",
+        lock.serial,
+        parsed_size.physical.unwrap()
+    ))
 }
 
 pub fn install_managed_apk(
@@ -1746,6 +2205,103 @@ pub fn send_managed_key(
     Ok(format!("已對受管裝置 {} 送出「{label}」。", lock.serial))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowCandidate {
+    pub pid: u32,
+    pub window_index: usize,
+    pub title: String,
+}
+
+pub fn parse_window_candidates(output: &str) -> Vec<WindowCandidate> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let pid = parts.next()?.trim().parse::<u32>().ok()?;
+            let window_index = parts.next()?.trim().parse::<usize>().ok()?;
+            let title = parts.next()?.trim().to_owned();
+            Some(WindowCandidate {
+                pid,
+                window_index,
+                title,
+            })
+        })
+        .collect()
+}
+
+/// Strictly selects the UNIQUE window belonging to `verified_pid` with exact `:port` suffix.
+/// Rejects windows from any other PID, zero matches, or multiple ambiguous windows on the same PID.
+pub fn select_unique_managed_window<'a>(
+    candidates: &'a [WindowCandidate],
+    verified_pid: u32,
+    console_port: u16,
+) -> Result<&'a WindowCandidate, (&'static str, String)> {
+    let suffix = format!(":{console_port}");
+    let matched: Vec<&WindowCandidate> = candidates
+        .iter()
+        .filter(|c| c.pid == verified_pid && c.title.ends_with(&suffix))
+        .collect();
+    match matched.len() {
+        0 => Err((
+            "FULLSCREEN_WINDOW_NOT_FOUND",
+            format!("在已驗證行程 PID {verified_pid} 下找不到結尾為 '{suffix}' 的受管視窗，拒絕執行視窗操作。"),
+        )),
+        1 => Ok(matched[0]),
+        n => Err((
+            "FULLSCREEN_WINDOW_AMBIGUOUS",
+            format!("已驗證行程 PID {verified_pid} 出現 {n} 個符合 '{suffix}' 的候選視窗（目標不明確），拒絕執行視窗操作。"),
+        )),
+    }
+}
+
+const QUERY_PID_WINDOWS_SCRIPT: &str = r#"on run argv
+    set targetPid to (item 1 of argv) as integer
+    set outLines to {}
+    tell application "System Events"
+        set matchedProcs to (every application process whose unix id is targetPid)
+        if (count of matchedProcs) is not 1 then
+            return ""
+        end if
+        set proc to item 1 of matchedProcs
+        set idx to 1
+        repeat with win in (windows of proc)
+            set end of outLines to ((targetPid as text) & tab & (idx as text) & tab & (name of win as text))
+            set idx to idx + 1
+        end repeat
+    end tell
+    set AppleScript's text item delimiters to linefeed
+    return outLines as text
+end run"#;
+
+const TOGGLE_PID_UNIQUE_WINDOW_SCRIPT: &str = r#"on run argv
+    set targetPid to (item 1 of argv) as integer
+    set portText to item 2 of argv
+    set expectedIdx to (item 3 of argv) as integer
+    tell application "System Events"
+        set matchedProcs to (every application process whose unix id is targetPid)
+        if (count of matchedProcs) is not 1 then error "PID_NOT_FOUND"
+        set proc to item 1 of matchedProcs
+        set matchedWins to {}
+        set idx to 1
+        repeat with win in (windows of proc)
+            if (name of win as text) ends with (":" & portText) then
+                set end of matchedWins to {idx, win}
+            end if
+            set idx to idx + 1
+        end repeat
+        if (count of matchedWins) is not 1 then error "WINDOW_NOT_UNIQUE"
+        set chosenPair to item 1 of matchedWins
+        if (item 1 of chosenPair) is not expectedIdx then error "WINDOW_INDEX_CHANGED"
+        set targetWin to item 2 of chosenPair
+        set activeState to value of attribute "AXFullScreen" of targetWin
+        set value of attribute "AXFullScreen" of targetWin to (not activeState)
+        delay 0.6
+        if (value of attribute "AXFullScreen" of targetWin) is activeState then error "無法切換全螢幕"
+        if activeState then return "已離開全螢幕"
+        return "已進入全螢幕"
+    end tell
+end run"#;
+
 pub fn toggle_managed_fullscreen(
     runner: &dyn CommandRunner,
     adb: &Path,
@@ -1754,29 +2310,88 @@ pub fn toggle_managed_fullscreen(
     timeout: Duration,
 ) -> Result<String, LifecycleError> {
     verify_managed_instance_identity(runner, adb, store, lock, timeout)?;
-    let script = r#"on run argv
-    set portText to item 1 of argv
-    tell application "System Events"
-        set candidates to every application process whose name contains "qemu" or name is "emulator" or name is "Android Emulator"
-        repeat with proc in candidates
-            repeat with win in windows of proc
-                if (name of win as text) ends with (":" & portText) then
-                    set activeState to value of attribute "AXFullScreen" of win
-                    set value of attribute "AXFullScreen" of win to (not activeState)
-                    delay 0.6
-                    if (value of attribute "AXFullScreen" of win) is activeState then error "無法切換全螢幕"
-                    if activeState then return "已離開全螢幕"
-                    return "已進入全螢幕"
-                end if
-            end repeat
-        end repeat
-    end tell
-    error "找不到對應受管埠之模擬器視窗"
-end run"#;
+
+    // Step 1: Query windows strictly bound to the verified single PID
+    let query_res = runner
+        .run(
+            Path::new("/usr/bin/osascript"),
+            &[
+                "-e".into(),
+                QUERY_PID_WINDOWS_SCRIPT.into(),
+                lock.pid.to_string(),
+            ],
+            timeout,
+        )
+        .map_err(|e| LifecycleError {
+            stage: BootStage::Ready,
+            code: "FULLSCREEN_QUERY_FAILED",
+            message: format!("查詢 PID {} 模擬器視窗清單失敗：{e}", lock.pid),
+            remediation: "請確認已允許 macOS 輔助使用權限或直接使用視窗原生全螢幕鈕。".into(),
+            vm_still_running: true,
+        })?;
+    if !query_res.success {
+        return Err(LifecycleError {
+            stage: BootStage::Ready,
+            code: "FULLSCREEN_QUERY_FAILED",
+            message: format!("查詢 PID {} 模擬器視窗失敗：{}", lock.pid, query_res.stderr),
+            remediation: "未執行任何視窗操作，請確認輔助使用權限。".into(),
+            vm_still_running: true,
+        });
+    }
+
+    let candidates = parse_window_candidates(&query_res.stdout);
+    let unique_win = select_unique_managed_window(&candidates, lock.pid, lock.console_port)
+        .map_err(|(code, msg)| LifecycleError {
+            stage: BootStage::Ready,
+            code,
+            message: msg,
+            remediation: "僅允許對已驗明單一 PID 與唯一受管視窗執行全螢幕切換。".into(),
+            vm_still_running: true,
+        })?;
+
+    // Step 2: Re-verify process identity right before executing window action
+    match evaluate_process_identity(lock, runner.inspect_process(lock.pid)) {
+        ProcessIdentityStatus::AliveVerified(_) => {}
+        ProcessIdentityStatus::ConfirmedDead => {
+            return Err(LifecycleError {
+                stage: BootStage::Ready,
+                code: "MANAGED_PROCESS_DEAD",
+                message: format!("PID {} 在切換全螢幕前已退出，已中止視窗操作。", lock.pid),
+                remediation: "請確認裝置狀態。".into(),
+                vm_still_running: false,
+            });
+        }
+        ProcessIdentityStatus::QueryUnavailable(reason) => {
+            return Err(LifecycleError {
+                stage: BootStage::Ready,
+                code: "PROCESS_QUERY_UNAVAILABLE",
+                message: format!("切換全螢幕前無法重驗 PID {} 身分（{reason}），已中止視窗操作。", lock.pid),
+                remediation: "請稍後重試。".into(),
+                vm_still_running: true,
+            });
+        }
+        ProcessIdentityStatus::IdentityMismatch(reason) => {
+            return Err(LifecycleError {
+                stage: BootStage::Ready,
+                code: "PROCESS_IDENTITY_MISMATCH",
+                message: format!("切換全螢幕前重驗 PID {} 身分失敗（{reason}），已中止視窗操作。", lock.pid),
+                remediation: "已阻止操作非受管視窗。".into(),
+                vm_still_running: false,
+            });
+        }
+    }
+
+    // Step 3: Toggle ONLY the single unique window belonging to the verified PID
     let res = runner
         .run(
             Path::new("/usr/bin/osascript"),
-            &["-e".into(), script.into(), lock.console_port.to_string()],
+            &[
+                "-e".into(),
+                TOGGLE_PID_UNIQUE_WINDOW_SCRIPT.into(),
+                lock.pid.to_string(),
+                lock.console_port.to_string(),
+                unique_win.window_index.to_string(),
+            ],
             timeout,
         )
         .map_err(|e| LifecycleError {
@@ -1795,7 +2410,10 @@ end run"#;
             vm_still_running: true,
         });
     }
-    Ok(format!("受管裝置 {}：{}", lock.serial, res.stdout))
+    Ok(format!(
+        "受管裝置 {}（PID {}，視窗 #{}）：{}",
+        lock.serial, lock.pid, unique_win.window_index, res.stdout
+    ))
 }
 
 fn read_log_tail(path: &Path, max_lines: usize) -> String {
@@ -1813,7 +2431,7 @@ fn read_log_tail(path: &Path, max_lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::instance::DEFAULT_INSTANCE_ID;
+    use crate::instance::{ProcessSnapshot, DEFAULT_INSTANCE_ID};
     use crate::runtime::{PlaySystemImage, ProbeEnv};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
@@ -1844,9 +2462,10 @@ mod tests {
 
     #[derive(Clone)]
     struct MockRunner {
-        responses: Arc<Mutex<HashMap<String, VecDeque<CmdResult>>>>,
+        responses: Arc<Mutex<HashMap<String, VecDeque<Result<CmdResult, String>>>>>,
         calls: Arc<Mutex<Vec<String>>>,
         procs: Arc<Mutex<HashMap<u32, ProcessSnapshot>>>,
+        inspect_overrides: Arc<Mutex<VecDeque<ProcessQuery>>>,
         early_exit: Option<String>,
         spawned_pid: u32,
         refuse_death: bool,
@@ -1859,6 +2478,7 @@ mod tests {
                 responses: Arc::new(Mutex::new(HashMap::new())),
                 calls: Arc::new(Mutex::new(Vec::new())),
                 procs: Arc::new(Mutex::new(HashMap::new())),
+                inspect_overrides: Arc::new(Mutex::new(VecDeque::new())),
                 early_exit: None,
                 spawned_pid: 55123,
                 refuse_death: false,
@@ -1868,20 +2488,31 @@ mod tests {
 
         fn set_resp(&self, args_key: &str, stdout: &str) {
             let mut map = self.responses.lock().unwrap();
-            map.entry(args_key.to_owned()).or_default().push_back(CmdResult {
+            map.entry(args_key.to_owned()).or_default().push_back(Ok(CmdResult {
                 success: true,
                 stdout: stdout.to_owned(),
                 stderr: String::new(),
-            });
+            }));
         }
 
         fn set_err(&self, args_key: &str, stderr: &str) {
             let mut map = self.responses.lock().unwrap();
-            map.entry(args_key.to_owned()).or_default().push_back(CmdResult {
+            map.entry(args_key.to_owned()).or_default().push_back(Ok(CmdResult {
                 success: false,
                 stdout: String::new(),
                 stderr: stderr.to_owned(),
-            });
+            }));
+        }
+
+        fn set_run_fail(&self, args_key: &str, err_msg: &str) {
+            let mut map = self.responses.lock().unwrap();
+            map.entry(args_key.to_owned())
+                .or_default()
+                .push_back(Err(err_msg.to_owned()));
+        }
+
+        fn push_inspect_override(&self, q: ProcessQuery) {
+            self.inspect_overrides.lock().unwrap().push_back(q);
         }
 
         fn register_proc(&self, pid: u32, lstart: &str, command: &str) {
@@ -1895,14 +2526,31 @@ mod tests {
             );
         }
 
+        fn has_proc(&self, pid: u32) -> bool {
+            self.procs.lock().unwrap().contains_key(&pid)
+        }
+
         fn recorded_calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
     }
 
     impl CommandRunner for MockRunner {
-        fn run(&self, _program: &Path, args: &[String], _timeout: Duration) -> Result<CmdResult, String> {
-            let key = args.join(" ");
+        fn run(&self, program: &Path, args: &[String], _timeout: Duration) -> Result<CmdResult, String> {
+            let key = if program.ends_with("osascript") {
+                if args.get(1).is_some_and(|s| s.contains("outLines")) {
+                    format!("OSASCRIPT_QUERY {}", args.get(2).cloned().unwrap_or_default())
+                } else {
+                    format!(
+                        "OSASCRIPT_TOGGLE {} {} {}",
+                        args.get(2).cloned().unwrap_or_default(),
+                        args.get(3).cloned().unwrap_or_default(),
+                        args.get(4).cloned().unwrap_or_default()
+                    )
+                }
+            } else {
+                args.join(" ")
+            };
             self.calls.lock().unwrap().push(key.clone());
 
             if args.len() >= 4 && args[2] == "emu" && args[3] == "kill" && !self.refuse_death {
@@ -1916,9 +2564,9 @@ mod tests {
             let mut map = self.responses.lock().unwrap();
             if let Some(q) = map.get_mut(&key) {
                 if q.len() > 1 {
-                    return Ok(q.pop_front().unwrap());
+                    return q.pop_front().unwrap();
                 } else if let Some(last) = q.front() {
-                    return Ok(last.clone());
+                    return last.clone();
                 }
             }
             let normalized = if args.len() >= 2 && args[0] == "-s" && args[1].starts_with("emulator-") {
@@ -1930,9 +2578,9 @@ mod tests {
             };
             if let Some(q) = map.get_mut(&normalized) {
                 if q.len() > 1 {
-                    return Ok(q.pop_front().unwrap());
+                    return q.pop_front().unwrap();
                 } else if let Some(last) = q.front() {
-                    return Ok(last.clone());
+                    return last.clone();
                 }
             }
             Ok(CmdResult {
@@ -1960,7 +2608,9 @@ mod tests {
             let mut map = self.responses.lock().unwrap();
             if let Some(q) = map.get_mut("devices -l") {
                 for item in q.iter_mut() {
-                    item.stdout = item.stdout.replace("emulator-PORT", &format!("emulator-{port}"));
+                    if let Ok(r) = item {
+                        r.stdout = r.stdout.replace("emulator-PORT", &format!("emulator-{port}"));
+                    }
                 }
             }
             if self.early_exit.is_none() {
@@ -1982,12 +2632,14 @@ mod tests {
             }))
         }
 
-        fn inspect_process(&self, pid: u32) -> Option<ProcessSnapshot> {
-            self.procs.lock().unwrap().get(&pid).cloned()
-        }
-
-        fn is_owner_pid_alive(&self, pid: u32) -> bool {
-            pid == std::process::id() || self.procs.lock().unwrap().contains_key(&pid)
+        fn inspect_process(&self, pid: u32) -> ProcessQuery {
+            if let Some(q) = self.inspect_overrides.lock().unwrap().pop_front() {
+                return q;
+            }
+            match self.procs.lock().unwrap().get(&pid).cloned() {
+                Some(snap) => ProcessQuery::Found(snap),
+                None => ProcessQuery::ConfirmedDead,
+            }
         }
 
         fn kill_pid(&self, pid: u32) {
@@ -2338,14 +2990,14 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "PLAY_LAUNCH_FAILED");
         assert!(err.vm_still_running);
-        assert!(mock_fail.inspect_process(8181).is_some(), "existing VM must stay alive");
+        assert!(mock_fail.has_proc(8181), "existing VM must stay alive");
         assert!(store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists());
 
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn corrupt_lock_is_preserved_by_recover_and_pid_reuse_never_killed() {
+    fn corrupt_lock_and_pid_reuse_are_preserved_and_never_killed_by_recover() {
         let (dir, store) = temp_store("corrupt-recover");
         store.ensure_safe_instance_dir(DEFAULT_INSTANCE_ID).unwrap();
         let lock_path = store.lock_path(DEFAULT_INSTANCE_ID).unwrap();
@@ -2363,12 +3015,16 @@ mod tests {
         assert_eq!(err.code, "LOCK_CORRUPTED_OR_UNREADABLE");
         assert!(lock_path.exists(), "corrupt lock must NOT be auto-deleted");
 
-        // Now test PID reuse: PID belongs to unrelated process, endpoint is offline -> clear lock WITHOUT killing PID
+        // PID reuse (identity conflict with offline endpoint): MUST refuse to clear lock AND never kill PID!
         let canon_root = store.canonical_data_root().unwrap();
+        let avd_dir = store.avd_dir(DEFAULT_INSTANCE_ID).unwrap();
+        fs::create_dir_all(&avd_dir).unwrap();
+        let qemu_lock = avd_dir.join("hardware-qemu.ini.lock");
+        fs::write(&qemu_lock, "qemu-lock").unwrap();
         let lock = InstanceLock::new(
             DEFAULT_INSTANCE_ID,
             canon_root.clone(),
-            canon_root.join("avd/mandroiplayer-isolated-default.avd"),
+            fs::canonicalize(&avd_dir).unwrap(),
             9090,
             "Mon Dec 22 09:00:00 2026".into(),
             5624,
@@ -2376,18 +3032,19 @@ mod tests {
         store.write_lock(&lock).unwrap();
         mock.register_proc(9090, "Mon Dec 22 12:00:00 2026", "/usr/bin/unrelated-app");
 
-        let msg = safe_recover(
+        let conflict_err = safe_recover(
             &mock,
             &fake_bootable_probe(),
             &store,
             DEFAULT_INSTANCE_ID,
             &fast_timeouts(),
         )
-        .unwrap();
-        assert!(msg.contains("未觸碰該行程"));
+        .unwrap_err();
+        assert_eq!(conflict_err.code, "PROCESS_IDENTITY_MISMATCH");
         assert!(!mock.recorded_calls().iter().any(|c| c.contains("KILL_PID")));
-        assert!(mock.inspect_process(9090).is_some());
-        assert!(!lock_path.exists());
+        assert!(mock.has_proc(9090));
+        assert!(lock_path.exists(), "runtime.lock MUST be preserved when identity is unknown");
+        assert!(qemu_lock.exists(), "QEMU lock MUST be preserved when identity is unknown");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2559,7 +3216,7 @@ mod tests {
             "must NOT send emu kill to second instance: {:?}",
             mock.recorded_calls()
         );
-        assert!(mock.inspect_process(222).is_some(), "second instance PID 222 must stay alive");
+        assert!(mock.has_proc(222), "second instance PID 222 must stay alive");
 
         let _ = fs::remove_dir_all(&dir_a);
         let _ = fs::remove_dir_all(&dir_b);
@@ -2624,7 +3281,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "ADB_ONLINE_TIMEOUT");
-        assert!(mock.inspect_process(222).is_some(), "live PID 222 must remain alive");
+        assert!(mock.has_proc(222), "live PID 222 must remain alive");
         assert!(store.read_lock(DEFAULT_INSTANCE_ID).unwrap().is_some(), "runtime.lock must remain");
         assert!(qemu_lock.exists(), "QEMU lock must remain");
 
@@ -2713,5 +3370,494 @@ while left and time.monotonic()<end:
             )
             .unwrap_err();
         assert!(timeout_err.contains("逾時"), "{timeout_err}");
+    }
+
+    // ========================================================================
+    // Round-2 Regression & Hardening Tests (7 identity/lock cases + positive
+    // dead cleanup + fullscreen + effective wm size/rotation + async live state)
+    // ========================================================================
+
+    #[test]
+    fn regression_r2_path_query_error_never_sends_sigterm_and_retains_lock() {
+        let (dir, store) = temp_store("r2-path-query-err");
+        let mock = MockRunner::new();
+        let _lock = setup_live_instance(&store, &mock, 222, 5620);
+        // Name succeeds, but `emu avd path` fails with runner Err!
+        mock.responses.lock().unwrap().remove("-s emulator-5620 emu avd path");
+        mock.set_run_fail("-s emulator-5620 emu avd path", "console connection reset");
+
+        let err = safe_shutdown(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "AVD_PATH_QUERY_FAILED");
+        assert!(!mock.recorded_calls().iter().any(|c| c.contains("KILL_PID")), "{:?}", mock.recorded_calls());
+        assert!(!mock.recorded_calls().iter().any(|c| c.contains("emu kill")), "{:?}", mock.recorded_calls());
+        assert!(mock.has_proc(222), "live process must remain untouched");
+        assert!(store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists(), "lock must be retained");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regression_r2_second_snapshot_missing_never_sends_sigterm_and_retains_lock() {
+        let (dir, store) = temp_store("r2-second-snap-missing");
+        let mock = MockRunner::new();
+        let lock = setup_live_instance(&store, &mock, 222, 5620);
+        // 1st inspect_process succeeds (Found), 2nd inspect_process inside verify_managed_instance_identity
+        // fails (Unavailable) or disappears (ConfirmedDead) -> MUST NEVER trigger KILL_PID!
+        let snap = ProcessSnapshot {
+            pid: 222,
+            lstart: lock.process_lstart.clone(),
+            command: format!("qemu-system-aarch64 -avd {DEFAULT_INSTANCE_ID} -port 5620"),
+        };
+        mock.push_inspect_override(ProcessQuery::Found(snap));
+        mock.push_inspect_override(ProcessQuery::Unavailable("second ps query failed".into()));
+
+        let err = safe_shutdown(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "PROCESS_QUERY_UNAVAILABLE");
+        assert!(!mock.recorded_calls().iter().any(|c| c.contains("KILL_PID")));
+        assert!(mock.has_proc(222));
+        assert!(store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists());
+
+        // Also test when 2nd snapshot reports ConfirmedDead -> MUST NOT trigger KILL_PID!
+        let snap2 = ProcessSnapshot {
+            pid: 222,
+            lstart: lock.process_lstart.clone(),
+            command: format!("qemu-system-aarch64 -avd {DEFAULT_INSTANCE_ID} -port 5620"),
+        };
+        mock.push_inspect_override(ProcessQuery::Found(snap2));
+        mock.push_inspect_override(ProcessQuery::ConfirmedDead);
+
+        let err2 = safe_shutdown(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap_err();
+        assert_eq!(err2.code, "MANAGED_PROCESS_DEAD");
+        assert!(!mock.recorded_calls().iter().any(|c| c.contains("KILL_PID")));
+        assert!(store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regression_r2_missing_start_time_refuses_shutdown_and_retains_lock() {
+        let (dir, store) = temp_store("r2-missing-lstart");
+        let avd = store.avd_dir(DEFAULT_INSTANCE_ID).unwrap();
+        fs::create_dir_all(&avd).unwrap();
+        let canon_root = store.canonical_data_root().unwrap();
+        let canon_avd = fs::canonicalize(&avd).unwrap();
+
+        // Case A: Serialized lock with empty process_lstart -> rejected by read_lock & safe_shutdown!
+        let bad_lock = InstanceLock::new(
+            DEFAULT_INSTANCE_ID,
+            canon_root,
+            canon_avd,
+            222,
+            String::new(),
+            5620,
+        );
+        store.write_lock(&bad_lock).unwrap();
+        let mock = MockRunner::new();
+        mock.register_proc(
+            222,
+            "Tue Dec 23 01:00:00 2026",
+            &format!("qemu-system-aarch64 -avd {DEFAULT_INSTANCE_ID} -port 5620"),
+        );
+        mock.set_resp("devices -l", "List of devices attached\n"); // offline
+
+        let err = safe_shutdown(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "LOCK_CORRUPTED_OR_UNREADABLE");
+        assert!(!mock.recorded_calls().iter().any(|c| c.contains("KILL_PID")));
+        assert!(mock.has_proc(222));
+        assert!(store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists());
+
+        // Case B: New spawn where inspector cannot retrieve process_lstart -> terminates child, writes NO lock!
+        let (dir2, store2) = temp_store("r2-spawn-no-lstart");
+        let mut mock2 = MockRunner::new();
+        mock2.lstart_value = String::new(); // empty lstart from OS inspector!
+        seed_happy_mock(&mock2, &store2, DEFAULT_INSTANCE_ID);
+        let spawn_err = bootstrap_and_open_play(
+            &mock2,
+            &fake_bootable_probe(),
+            &store2,
+            &InstanceProfile::default(),
+            true,
+            &fast_timeouts(),
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert_eq!(spawn_err.code, "PROCESS_START_TIME_UNAVAILABLE");
+        assert!(!store2.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn regression_r2_inconsistent_avd_path_refuses_emu_kill_and_retains_lock() {
+        let (dir_a, store_a) = temp_store("r2-inconsistent-a");
+        let (dir_b, store_b) = temp_store("r2-inconsistent-b");
+        let avd_a = store_a.avd_dir(DEFAULT_INSTANCE_ID).unwrap();
+        let avd_b = store_b.avd_dir(DEFAULT_INSTANCE_ID).unwrap();
+        fs::create_dir_all(&avd_a).unwrap();
+        fs::create_dir_all(&avd_b).unwrap();
+        let canon_root_a = store_a.canonical_data_root().unwrap();
+        let canon_avd_b = fs::canonicalize(&avd_b).unwrap();
+
+        // Internally inconsistent lock: data_root = A, canonical_avd_dir = B, PID = B's PID!
+        let inconsistent_lock = InstanceLock::new(
+            DEFAULT_INSTANCE_ID,
+            canon_root_a,
+            canon_avd_b.clone(),
+            222,
+            "Mon Dec 22 23:00:00 2026".into(),
+            5620,
+        );
+        store_a.write_lock(&inconsistent_lock).unwrap();
+
+        let mock = MockRunner::new();
+        mock.register_proc(
+            222,
+            "Mon Dec 22 23:00:00 2026",
+            &format!("qemu-system-aarch64 -avd {DEFAULT_INSTANCE_ID} -port 5620"),
+        );
+        mock.set_resp("devices -l", "List of devices attached\nemulator-5620 device");
+        mock.set_resp("-s emulator-5620 emu avd name", DEFAULT_INSTANCE_ID);
+        mock.set_resp("-s emulator-5620 emu avd path", &format!("{}\nOK", canon_avd_b.display()));
+
+        // Both safe_shutdown AND direct verify_managed_instance_identity MUST reject!
+        let err = safe_shutdown(
+            &mock,
+            &fake_bootable_probe(),
+            &store_a,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "LOCK_CORRUPTED_OR_UNREADABLE");
+        assert!(!mock.recorded_calls().iter().any(|c| c.contains("emu kill")));
+        assert!(!mock.recorded_calls().iter().any(|c| c.contains("KILL_PID")));
+        assert!(mock.has_proc(222));
+        assert!(store_a.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists());
+
+        let direct_err = verify_managed_instance_identity(
+            &mock,
+            Path::new("/fake/adb"),
+            &store_a,
+            &inconsistent_lock,
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert_eq!(direct_err.code, "AVD_PATH_MISMATCH");
+
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn regression_r2_live_snapshot_unavailable_never_clears_lock() {
+        let (dir, store) = temp_store("r2-live-snap-unavail");
+        let mock = MockRunner::new();
+        let _lock = setup_live_instance(&store, &mock, 222, 5620);
+        let qemu_lock = store.avd_dir(DEFAULT_INSTANCE_ID).unwrap().join("hardware-qemu.ini.lock");
+        fs::write(&qemu_lock, "live-qemu").unwrap();
+
+        // Process 222 is ALIVE, but `ps` snapshot query is unavailable!
+        mock.push_inspect_override(ProcessQuery::Unavailable("ps permission denied".into()));
+        let stop_err = safe_shutdown(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap_err();
+        assert_eq!(stop_err.code, "PROCESS_QUERY_UNAVAILABLE");
+        assert!(mock.has_proc(222));
+        assert!(store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists(), "runtime.lock must remain");
+        assert!(qemu_lock.exists(), "QEMU lock must remain");
+
+        mock.push_inspect_override(ProcessQuery::Unavailable("ps permission denied".into()));
+        let rec_err = safe_recover(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap_err();
+        assert_eq!(rec_err.code, "PROCESS_QUERY_UNAVAILABLE");
+        assert!(store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists());
+        assert!(qemu_lock.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regression_r2_conflict_offline_never_clears_lock() {
+        let (dir, store) = temp_store("r2-conflict-offline");
+        let avd = store.avd_dir(DEFAULT_INSTANCE_ID).unwrap();
+        fs::create_dir_all(&avd).unwrap();
+        let qemu_lock = avd.join("hardware-qemu.ini.lock");
+        fs::write(&qemu_lock, "live-qemu").unwrap();
+        let canon_root = store.canonical_data_root().unwrap();
+        let canon_avd = fs::canonicalize(&avd).unwrap();
+
+        let lock = InstanceLock::new(
+            DEFAULT_INSTANCE_ID,
+            canon_root,
+            canon_avd,
+            222,
+            "Mon Dec 22 22:00:00 2026".into(),
+            5620,
+        );
+        store.write_lock(&lock).unwrap();
+
+        let mock = MockRunner::new();
+        // PID 222 now belongs to a different process, and endpoint has NO path response (offline)!
+        mock.register_proc(222, "Tue Dec 23 01:00:00 2026", "/usr/bin/other-app");
+        mock.set_err("-s emulator-5620 emu avd path", "device not found");
+
+        let err = safe_recover(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "PROCESS_IDENTITY_MISMATCH");
+        assert!(!mock.recorded_calls().iter().any(|c| c.contains("KILL_PID")));
+        assert!(mock.has_proc(222));
+        assert!(store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists(), "runtime.lock must remain");
+        assert!(qemu_lock.exists(), "QEMU lock must remain");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regression_r2_confirmed_dead_positive_cleanup_succeeds() {
+        let (dir, store) = temp_store("r2-confirmed-dead-cleanup");
+        let avd = store.avd_dir(DEFAULT_INSTANCE_ID).unwrap();
+        fs::create_dir_all(&avd).unwrap();
+        let userdata = avd.join("userdata-qemu.img");
+        fs::write(&userdata, b"keep-my-data").unwrap();
+        let qemu_lock = avd.join("hardware-qemu.ini.lock");
+        fs::write(&qemu_lock, "stale").unwrap();
+        let canon_root = store.canonical_data_root().unwrap();
+        let canon_avd = fs::canonicalize(&avd).unwrap();
+
+        let lock = InstanceLock::new(
+            DEFAULT_INSTANCE_ID,
+            canon_root,
+            canon_avd,
+            222,
+            "Mon Dec 22 22:00:00 2026".into(),
+            5620,
+        );
+        store.write_lock(&lock).unwrap();
+
+        // Process 222 is genuinely ConfirmedDead (not in procs map -> ProcessQuery::ConfirmedDead)
+        let mock = MockRunner::new();
+        let msg = safe_recover(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap();
+        assert!(msg.contains("確實退出"), "{msg}");
+        assert!(!store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists());
+        assert!(!qemu_lock.exists());
+        assert_eq!(fs::read(&userdata).unwrap(), b"keep-my-data");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fullscreen_rejects_other_pid_same_suffix_multiple_windows_and_dead_pid_and_succeeds_single_target() {
+        let (dir, store) = temp_store("r2-fullscreen");
+        let mock = MockRunner::new();
+        let lock = setup_live_instance(&store, &mock, 222, 5620);
+        let adb = Path::new("/fake/adb");
+
+        // 1. Another PID (999) has matching `:5620` suffix listed FIRST, verified PID 222 has no match -> MUST reject, ZERO toggle!
+        mock.set_resp("OSASCRIPT_QUERY 222", "999\t1\tAndroid Emulator - foreign:5620\n222\t1\tOther Window");
+        let err1 = toggle_managed_fullscreen(&mock, adb, &store, &lock, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(err1.code, "FULLSCREEN_WINDOW_NOT_FOUND");
+        assert!(!mock.recorded_calls().iter().any(|c| c.starts_with("OSASCRIPT_TOGGLE")));
+
+        // 2. Same verified PID 222 has TWO candidate windows matching `:5620` -> ambiguous, MUST reject, ZERO toggle!
+        mock.responses.lock().unwrap().remove("OSASCRIPT_QUERY 222");
+        mock.set_resp(
+            "OSASCRIPT_QUERY 222",
+            "222\t1\tAndroid Emulator - main:5620\n222\t2\tAndroid Emulator - secondary:5620",
+        );
+        let err2 = toggle_managed_fullscreen(&mock, adb, &store, &lock, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(err2.code, "FULLSCREEN_WINDOW_AMBIGUOUS");
+        assert!(!mock.recorded_calls().iter().any(|c| c.starts_with("OSASCRIPT_TOGGLE")));
+
+        // 3. Dead PID -> MUST reject before even querying windows!
+        mock.procs.lock().unwrap().remove(&222);
+        let err3 = toggle_managed_fullscreen(&mock, adb, &store, &lock, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(err3.code, "MANAGED_PROCESS_DEAD");
+        assert!(!mock.recorded_calls().iter().any(|c| c.starts_with("OSASCRIPT_TOGGLE")));
+
+        // 4. Normal single unique target (even with foreign PID listed first!) -> selects ONLY PID 222 window #2 and succeeds!
+        mock.register_proc(
+            222,
+            &lock.process_lstart,
+            &format!("qemu-system-aarch64 -avd {DEFAULT_INSTANCE_ID} -port 5620"),
+        );
+        mock.responses.lock().unwrap().remove("OSASCRIPT_QUERY 222");
+        mock.set_resp(
+            "OSASCRIPT_QUERY 222",
+            "999\t1\tAndroid Emulator - foreign:5620\n222\t2\tAndroid Emulator - mandroiplayer-isolated-default:5620",
+        );
+        mock.set_resp("OSASCRIPT_TOGGLE 222 5620 2", "已進入全螢幕");
+        let ok_msg = toggle_managed_fullscreen(&mock, adb, &store, &lock, Duration::from_secs(1)).unwrap();
+        assert!(ok_msg.contains("PID 222") && ok_msg.contains("已進入全螢幕"), "{ok_msg}");
+        assert!(mock.recorded_calls().iter().any(|c| c == "OSASCRIPT_TOGGLE 222 5620 2"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn display_verify_parses_effective_wm_size_rotation_and_reset_override_removal() {
+        let (dir, store) = temp_store("r2-display-verify");
+        let mock = MockRunner::new();
+        let lock = setup_live_instance(&store, &mock, 222, 5620);
+        let adb = Path::new("/fake/adb");
+
+        // Common write commands succeed
+        mock.set_resp("-s emulator-5620 shell wm size 1920x1080", "");
+        mock.set_resp("-s emulator-5620 shell wm size 1280x720", "");
+        mock.set_resp("-s emulator-5620 shell wm size 720x1280", "");
+        mock.set_resp("-s emulator-5620 shell settings put system accelerometer_rotation 0", "");
+        mock.set_resp("-s emulator-5620 shell settings put system user_rotation 0", "");
+        mock.set_resp("-s emulator-5620 shell settings put system user_rotation 1", "");
+        mock.set_resp("-s emulator-5620 shell wm size reset", "");
+        mock.set_resp("-s emulator-5620 shell wm density reset", "");
+        mock.set_resp("-s emulator-5620 shell settings put system accelerometer_rotation 1", "");
+
+        // 1. Both Physical (1920x1080) and Override (1280x720) present -> requesting 1920x1080 MUST FAIL!
+        mock.set_resp(
+            "-s emulator-5620 shell wm size",
+            "Physical size: 1920x1080\nOverride size: 1280x720",
+        );
+        let err_override = apply_managed_display(&mock, adb, &store, &lock, 1920, 1080, true, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(err_override.code, "DISPLAY_VERIFY_FAILED");
+        assert!(err_override.message.contains("1280x720"), "{}", err_override.message);
+
+        // 2. Effective Override matches 1280x720, but rotation did NOT take effect (user_rotation=1 instead of 0) -> MUST FAIL!
+        mock.set_resp("-s emulator-5620 shell settings get system accelerometer_rotation", "0");
+        mock.set_resp("-s emulator-5620 shell settings get system user_rotation", "1");
+        let err_rot = apply_managed_display(&mock, adb, &store, &lock, 1280, 720, true, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(err_rot.code, "ROTATION_VERIFY_FAILED");
+
+        // 3. Normal landscape override succeeds when effective size & rotation match
+        mock.responses.lock().unwrap().remove("-s emulator-5620 shell settings get system user_rotation");
+        mock.set_resp("-s emulator-5620 shell settings get system user_rotation", "0");
+        let ok_land = apply_managed_display(&mock, adb, &store, &lock, 1280, 720, true, Duration::from_secs(1)).unwrap();
+        assert!(ok_land.contains("1280x720") && ok_land.contains("橫向"), "{ok_land}");
+
+        // 4. Normal portrait succeeds when effective size is 720x1280 and user_rotation=1
+        mock.responses.lock().unwrap().remove("-s emulator-5620 shell wm size");
+        mock.set_resp("-s emulator-5620 shell wm size", "Physical size: 1920x1080\nOverride size: 720x1280");
+        mock.responses.lock().unwrap().remove("-s emulator-5620 shell settings get system user_rotation");
+        mock.set_resp("-s emulator-5620 shell settings get system user_rotation", "1");
+        let ok_port = apply_managed_display(&mock, adb, &store, &lock, 1280, 720, false, Duration::from_secs(1)).unwrap();
+        assert!(ok_port.contains("720x1280") && ok_port.contains("直向"), "{ok_port}");
+
+        // 5. Reset display FAILS when Override size lingers!
+        let err_reset = reset_managed_display(&mock, adb, &store, &lock, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(err_reset.code, "DISPLAY_RESET_VERIFY_FAILED");
+
+        // 6. Reset display SUCCEEDS when Override size & Override density are removed and rotation restored
+        mock.responses.lock().unwrap().remove("-s emulator-5620 shell wm size");
+        mock.set_resp("-s emulator-5620 shell wm size", "Physical size: 1920x1080");
+        mock.set_resp("-s emulator-5620 shell wm density", "Physical density: 270");
+        mock.responses.lock().unwrap().remove("-s emulator-5620 shell settings get system accelerometer_rotation");
+        mock.set_resp("-s emulator-5620 shell settings get system accelerometer_rotation", "1");
+        mock.responses.lock().unwrap().remove("-s emulator-5620 shell settings get system user_rotation");
+        mock.set_resp("-s emulator-5620 shell settings get system user_rotation", "0");
+        let ok_reset = reset_managed_display(&mock, adb, &store, &lock, Duration::from_secs(1)).unwrap();
+        assert!(ok_reset.contains("無 Override"), "{ok_reset}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probe_live_instance_state_distinguishes_running_not_ready_operational_game_and_play_foreground() {
+        let (dir, store) = temp_store("r2-live-state-probe");
+        let mock = MockRunner::new();
+        let _lock = setup_live_instance(&store, &mock, 222, 5620);
+        let probe = fake_bootable_probe();
+
+        // Case 1: Lock + live PID, but ADB offline -> RunningNotReady (NEVER Operational / Ready!)
+        mock.responses.lock().unwrap().remove("devices -l");
+        mock.set_resp("devices -l", "List of devices attached\nemulator-5620 offline");
+        let s1 = probe_live_instance_state(&mock, &probe, &store, DEFAULT_INSTANCE_ID, Duration::from_secs(1));
+        assert!(matches!(s1, LiveInstanceState::RunningNotReady { .. }), "{s1:?}");
+
+        // Case 2: Online, but sys.boot_completed=0 -> RunningNotReady (NEVER Operational / Ready!)
+        mock.responses.lock().unwrap().remove("devices -l");
+        mock.set_resp("devices -l", "List of devices attached\nemulator-5620 device");
+        mock.set_resp("-s emulator-5620 shell getprop sys.boot_completed", "0");
+        let s2 = probe_live_instance_state(&mock, &probe, &store, DEFAULT_INSTANCE_ID, Duration::from_secs(1));
+        assert!(matches!(s2, LiveInstanceState::RunningNotReady { .. }), "{s2:?}");
+
+        // Case 3: Booted with user's game in foreground -> Operational (preserves game, ZERO monkey calls!)
+        mock.responses.lock().unwrap().remove("-s emulator-5620 shell getprop sys.boot_completed");
+        mock.set_resp("-s emulator-5620 shell getprop sys.boot_completed", "1");
+        mock.set_resp("-s emulator-5620 shell pm path android", "package:/system/framework/framework-res.apk");
+        mock.set_resp(
+            "-s emulator-5620 shell dumpsys window",
+            "mCurrentFocus=Window{99 u0 com.example.rpg/.BattleActivity}",
+        );
+        let s3 = probe_live_instance_state(&mock, &probe, &store, DEFAULT_INSTANCE_ID, Duration::from_secs(1));
+        assert!(
+            matches!(s3, LiveInstanceState::Operational { ref foreground, .. } if foreground.contains("com.example.rpg/.BattleActivity")),
+            "{s3:?}"
+        );
+        assert!(
+            !mock.recorded_calls().iter().any(|c| c.contains("monkey")),
+            "probing/reopening MUST NEVER switch away from user's running game!"
+        );
+
+        // Case 4: Booted with Google Play Store in foreground -> PlayStoreForeground
+        mock.responses.lock().unwrap().remove("-s emulator-5620 shell dumpsys window");
+        mock.set_resp(
+            "-s emulator-5620 shell dumpsys window",
+            "mCurrentFocus=Window{100 u0 com.android.vending/.AssetBrowserActivity}",
+        );
+        let s4 = probe_live_instance_state(&mock, &probe, &store, DEFAULT_INSTANCE_ID, Duration::from_secs(1));
+        assert!(matches!(s4, LiveInstanceState::PlayStoreForeground { .. }), "{s4:?}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
