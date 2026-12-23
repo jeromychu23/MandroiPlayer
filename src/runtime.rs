@@ -149,11 +149,22 @@ impl RuntimeProbe {
         let mut selected: Option<(RuntimeOrigin, PathBuf)> = None;
         for (origin, path) in &unique {
             if path.is_dir()
-                && (path.join("platform-tools/adb").is_file()
-                    || path.join("emulator/emulator").is_file())
+                && (is_executable_file(&path.join("platform-tools/adb"))
+                    || is_executable_file(&path.join("emulator/emulator")))
             {
                 selected = Some((origin.clone(), path.clone()));
                 break;
+            }
+        }
+        if selected.is_none() {
+            for (origin, path) in &unique {
+                if path.is_dir()
+                    && (path.join("platform-tools/adb").is_file()
+                        || path.join("emulator/emulator").is_file())
+                {
+                    selected = Some((origin.clone(), path.clone()));
+                    break;
+                }
             }
         }
         if selected.is_none() {
@@ -173,7 +184,7 @@ impl RuntimeProbe {
         let tool = |rel: &str| {
             root.as_ref()
                 .map(|r| r.join(rel))
-                .filter(|p| p.is_file())
+                .filter(|p| is_executable_file(p))
         };
 
         let adb = tool("platform-tools/adb");
@@ -198,23 +209,44 @@ impl RuntimeProbe {
                 remediation: "本機開發驗證請安裝 Android SDK（含 Emulator、Platform-Tools 與 ARM64 Google Play 系統映像）至預設 SDK 路徑，或設定 MANDROIPLAYER_SDK_ROOT。".into(),
             });
         } else {
+            let root_path = root.as_deref().unwrap();
             if emulator.is_none() {
-                diagnostics.push(DiagnosticItem {
-                    severity: DiagnosticSeverity::Error,
-                    code: "MISSING_EMULATOR",
-                    component: "Android Emulator",
-                    message: "找不到 emulator/emulator 執行檔。".into(),
-                    remediation: "請於 Android SDK 安裝 Android Emulator 元件後重新偵測。".into(),
-                });
+                if root_path.join("emulator/emulator").is_file() {
+                    diagnostics.push(DiagnosticItem {
+                        severity: DiagnosticSeverity::Error,
+                        code: "EMULATOR_NOT_EXECUTABLE",
+                        component: "Android Emulator",
+                        message: "偵測到 emulator/emulator 檔案但缺少可執行權限，不得視為可用工具。".into(),
+                        remediation: "請檢查檔案完整性並授予可執行權限（chmod +x）後重新偵測。".into(),
+                    });
+                } else {
+                    diagnostics.push(DiagnosticItem {
+                        severity: DiagnosticSeverity::Error,
+                        code: "MISSING_EMULATOR",
+                        component: "Android Emulator",
+                        message: "找不到 emulator/emulator 執行檔。".into(),
+                        remediation: "請於 Android SDK 安裝 Android Emulator 元件後重新偵測。".into(),
+                    });
+                }
             }
             if adb.is_none() {
-                diagnostics.push(DiagnosticItem {
-                    severity: DiagnosticSeverity::Error,
-                    code: "MISSING_ADB",
-                    component: "Android Platform-Tools (ADB)",
-                    message: "找不到 platform-tools/adb 執行檔。".into(),
-                    remediation: "請於 Android SDK 安裝 Android SDK Platform-Tools 元件後重新偵測。".into(),
-                });
+                if root_path.join("platform-tools/adb").is_file() {
+                    diagnostics.push(DiagnosticItem {
+                        severity: DiagnosticSeverity::Error,
+                        code: "ADB_NOT_EXECUTABLE",
+                        component: "Android Platform-Tools (ADB)",
+                        message: "偵測到 platform-tools/adb 檔案但缺少可執行權限，不得視為可用工具。".into(),
+                        remediation: "請檢查檔案完整性並授予可執行權限（chmod +x）後重新偵測。".into(),
+                    });
+                } else {
+                    diagnostics.push(DiagnosticItem {
+                        severity: DiagnosticSeverity::Error,
+                        code: "MISSING_ADB",
+                        component: "Android Platform-Tools (ADB)",
+                        message: "找不到 platform-tools/adb 執行檔。".into(),
+                        remediation: "請於 Android SDK 安裝 Android SDK Platform-Tools 元件後重新偵測。".into(),
+                    });
+                }
             }
             if play_images.is_empty() {
                 diagnostics.push(DiagnosticItem {
@@ -263,6 +295,24 @@ impl RuntimeProbe {
             .filter(|d| d.severity == DiagnosticSeverity::Error)
             .map(|d| format!("[{}] {}: {}（建議：{}）", d.code, d.component, d.message, d.remediation))
             .collect()
+    }
+}
+
+pub fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
     }
 }
 
@@ -354,13 +404,22 @@ mod tests {
     }
 
     fn populate_fake_sdk(root: &Path, apis: &[&str], with_adb: bool, with_emulator: bool) {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
         if with_adb {
             fs::create_dir_all(root.join("platform-tools")).unwrap();
-            fs::write(root.join("platform-tools/adb"), "#!/bin/sh\n").unwrap();
+            let p = root.join("platform-tools/adb");
+            fs::write(&p, "placeholder-adb").unwrap();
+            #[cfg(unix)]
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         }
         if with_emulator {
             fs::create_dir_all(root.join("emulator")).unwrap();
-            fs::write(root.join("emulator/emulator"), "#!/bin/sh\n").unwrap();
+            let p = root.join("emulator/emulator");
+            fs::write(&p, "placeholder-emulator").unwrap();
+            #[cfg(unix)]
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         }
         for api in apis {
             let img_dir = root
@@ -467,6 +526,39 @@ mod tests {
             .diagnostics
             .iter()
             .any(|d| d.code == "MISSING_RUNTIME_ROOT"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_executable_tool_placeholders_are_rejected_with_diagnostic() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = make_temp_dir("non-exec-tools");
+        let sdk = base.join("Library/Android/sdk");
+        populate_fake_sdk(&sdk, &["android-37.0"], true, true);
+
+        // Strip execute bits (0o644) on both placeholder files — NEVER execute them!
+        let adb_path = sdk.join("platform-tools/adb");
+        let emu_path = sdk.join("emulator/emulator");
+        fs::set_permissions(&adb_path, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&emu_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let env = ProbeEnv {
+            exe_path: None,
+            home_dir: Some(base.clone()),
+            explicit_sdk_root: None,
+            android_home: None,
+            android_sdk_root: None,
+        };
+        let probe = RuntimeProbe::detect_with_env(&env);
+        assert!(probe.adb.is_none(), "non-executable adb must not be reported available");
+        assert!(probe.emulator.is_none(), "non-executable emulator must not be reported available");
+        assert!(!probe.is_bootable());
+        let codes: Vec<&str> = probe.diagnostics.iter().map(|d| d.code).collect();
+        assert!(codes.contains(&"ADB_NOT_EXECUTABLE"), "{codes:?}");
+        assert!(codes.contains(&"EMULATOR_NOT_EXECUTABLE"), "{codes:?}");
 
         let _ = fs::remove_dir_all(&base);
     }
