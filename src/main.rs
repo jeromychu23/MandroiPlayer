@@ -14,14 +14,13 @@ mod runtime;
 
 use eframe::egui::*;
 use instance::{
-    inspect_system_process, DisplayPreset, InstanceLock, InstanceProfile, IsolatedStore,
-    LockInspection, ProvisionOutcome, DISPLAY_PRESETS,
+    DisplayPreset, InstanceLock, InstanceProfile, IsolatedStore, ProvisionOutcome, DISPLAY_PRESETS,
 };
 use lifecycle::{
     apply_managed_display, bootstrap_and_open_play, install_managed_apk,
-    open_play_store_and_verify, reset_managed_display, safe_recover, safe_shutdown,
-    send_managed_key, toggle_managed_fullscreen, BootStage, LifecycleTimeouts, ReadyReport,
-    SystemRunner,
+    open_play_store_and_verify, probe_live_instance_state, reset_managed_display, safe_recover,
+    safe_shutdown, send_managed_key, toggle_managed_fullscreen, BootStage, LifecycleTimeouts,
+    LiveInstanceState, ReadyReport, SystemRunner,
 };
 use runtime::{DiagnosticSeverity, RuntimeOrigin, RuntimeProbe};
 use std::path::PathBuf;
@@ -52,6 +51,7 @@ struct LiveProgress {
 }
 
 enum JobOutcome {
+    Probed(LiveInstanceState),
     Booted(ReadyReport, Option<InstanceLock>),
     ActionMessage(String),
     Stopped(String),
@@ -59,11 +59,74 @@ enum JobOutcome {
     Failed { message: String, vm_still_running: bool },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ApkPickerOutcome {
+    Selected(PathBuf),
+    Cancelled,
+    Failed(String),
+}
+
+fn classify_apk_picker_output(
+    success: bool,
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> ApkPickerOutcome {
+    if success {
+        let trimmed = stdout.trim();
+        if trimmed.is_empty() {
+            ApkPickerOutcome::Failed("檔案選取器未回傳有效的 APK 路徑。".into())
+        } else {
+            ApkPickerOutcome::Selected(PathBuf::from(trimmed))
+        }
+    } else {
+        let lower = stderr.to_ascii_lowercase();
+        if stderr.contains("(-128)")
+            || lower.contains("user canceled")
+            || lower.contains("user cancelled")
+        {
+            ApkPickerOutcome::Cancelled
+        } else {
+            let detail = stderr.trim();
+            ApkPickerOutcome::Failed(format!(
+                "檔案選取器執行失敗（exit={:?}）：{}",
+                exit_code,
+                if detail.is_empty() {
+                    "未回傳錯誤詳情"
+                } else {
+                    detail
+                }
+            ))
+        }
+    }
+}
+
+fn live_state_badge(stage: BootStage, live_state: &LiveInstanceState) -> (Color32, String) {
+    match live_state {
+        LiveInstanceState::Checking => (WARN_AMBER, "● 檢查中".into()),
+        LiveInstanceState::RunningNotReady { .. } => (WARN_AMBER, "● 已在運行（未就緒）".into()),
+        LiveInstanceState::Operational { .. } => (MINT, "● 可操作".into()),
+        LiveInstanceState::PlayStoreForeground { .. } => (MINT, "● Play 在前景".into()),
+        LiveInstanceState::StaleDead { .. } => (WARN_AMBER, "● 殘留失效鎖檔".into()),
+        LiveInstanceState::Error { .. } => (ERR_RED, "● 狀態異常".into()),
+        LiveInstanceState::Stopped => {
+            let col = match stage {
+                BootStage::Ready => MINT,
+                BootStage::Failed => ERR_RED,
+                BootStage::Stopped => SUBTLE,
+                _ => WARN_AMBER,
+            };
+            (col, format!("● {}", stage.label()))
+        }
+    }
+}
+
 struct MandroiPlayerApp {
     probe: RuntimeProbe,
     store: Result<IsolatedStore, String>,
     profile: InstanceProfile,
     stage: BootStage,
+    live_state: LiveInstanceState,
     active_lock: Option<InstanceLock>,
     active_report: Option<ReadyReport>,
     status_msg: String,
@@ -100,6 +163,7 @@ impl MandroiPlayerApp {
             store,
             profile,
             stage: BootStage::Stopped,
+            live_state: LiveInstanceState::Stopped,
             active_lock: None,
             active_report: None,
             status_msg: String::new(),
@@ -119,79 +183,141 @@ impl MandroiPlayerApp {
             shot_started_at: Instant::now(),
             frames: 0,
         };
-        app.sync_live_state();
+        app.sync_live_state_async();
         app
     }
 
     fn is_vm_running(&self) -> bool {
-        self.active_lock.is_some()
+        matches!(
+            self.live_state,
+            LiveInstanceState::RunningNotReady { .. }
+                | LiveInstanceState::Operational { .. }
+                | LiveInstanceState::PlayStoreForeground { .. }
+        )
     }
 
-    /// Reconciles GUI state against the actual managed lockfile and OS process table
-    /// so GUI reopen or partial failure always preserves truthful running state & safe shutdown.
-    fn sync_live_state(&mut self) {
+    fn is_vm_operational(&self) -> bool {
+        matches!(
+            self.live_state,
+            LiveInstanceState::Operational { .. } | LiveInstanceState::PlayStoreForeground { .. }
+        )
+    }
+
+    /// Reconciles GUI state asynchronously against actual ADB endpoint, boot completion,
+    /// and foreground state. NEVER claims Ready from lock + PID alone!
+    fn sync_live_state_async(&mut self) {
         self.probe = RuntimeProbe::detect();
-        if let Ok(store) = &self.store {
-            match store.inspect_lock(&self.profile.id, inspect_system_process) {
-                LockInspection::ActiveManaged(lock) => {
-                    self.status_msg = format!(
-                        "偵測到執行中的受管隔離裝置（{}，PID {}），可直接開啟 Play、使用進階控制或安全關機。",
-                        lock.serial, lock.pid
-                    );
-                    self.active_lock = Some(lock);
-                    if self.stage == BootStage::Stopped {
-                        self.stage = BootStage::Ready;
-                    }
-                }
-                LockInspection::NoLock => {
-                    self.active_lock = None;
-                    self.active_report = None;
-                    if self.stage != BootStage::Failed {
-                        self.stage = BootStage::Stopped;
-                    }
-                    if self.status_msg.is_empty() {
-                        self.status_msg = if self.probe.is_bootable() {
-                            "環境就緒，按「啟動並開啟 Google Play」即可建立或重開受管隔離 Android。".into()
-                        } else {
-                            "偵測到缺少必要元件，請先確認下方診斷項目。".into()
-                        };
-                    }
-                }
-                LockInspection::StaleDead { lock } => {
-                    self.active_lock = None;
-                    self.active_report = None;
-                    self.stage = BootStage::Stopped;
-                    self.status_msg = format!(
-                        "偵測到前次受管行程（PID {}）殘留失效鎖檔，請按「異常安全復原」或直接啟動自動清理。",
-                        lock.pid
-                    );
-                }
-                LockInspection::IdentityConflict { lock, reason } => {
-                    self.active_lock = None;
-                    self.active_report = None;
-                    self.stage = BootStage::Failed;
-                    self.error_msg = Some(format!(
-                        "鎖檔 PID {} 發生身分衝突（{reason}），已拒絕操作該行程；請點選「異常安全復原」。",
-                        lock.pid
-                    ));
-                }
-                LockInspection::UnreadableOrCorrupt(reason) => {
-                    self.active_lock = None;
-                    self.active_report = None;
-                    self.stage = BootStage::Failed;
-                    self.error_msg = Some(format!(
-                        "受管鎖檔無法讀取或已損毀（{reason}），已保留鎖檔避免誤判存活實例。"
-                    ));
-                }
+        let Ok(store) = self.store.clone() else {
+            self.live_state = LiveInstanceState::Stopped;
+            self.active_lock = None;
+            return;
+        };
+        let has_lock_file = store
+            .lock_path(&self.profile.id)
+            .map(|p| p.exists())
+            .unwrap_or(false);
+        if !has_lock_file {
+            self.live_state = LiveInstanceState::Stopped;
+            self.active_lock = None;
+            self.active_report = None;
+            if self.stage != BootStage::Failed {
+                self.stage = BootStage::Stopped;
+            }
+            if self.status_msg.is_empty() {
+                self.status_msg = if self.probe.is_bootable() {
+                    "環境就緒，按「啟動並開啟 Google Play」即可建立或重開受管隔離 Android。".into()
+                } else {
+                    "偵測到缺少必要元件，請先確認下方診斷項目。".into()
+                };
+            }
+            return;
+        }
+
+        // Lock exists: immediately show Checking and probe real state asynchronously!
+        self.live_state = LiveInstanceState::Checking;
+        self.stage = BootStage::WaitingForAdbTarget;
+        self.status_msg = "檢查中：正在異步核對受管裝置端點、開機完成狀態與前景畫面…".into();
+        let probe = self.probe.clone();
+        let avd_id = self.profile.id.clone();
+        self.job = Some(thread::spawn(move || {
+            let runner = SystemRunner;
+            let state = probe_live_instance_state(
+                &runner,
+                &probe,
+                &store,
+                &avd_id,
+                Duration::from_secs(5),
+            );
+            JobOutcome::Probed(state)
+        }));
+    }
+
+    fn apply_probed_state(&mut self, state: LiveInstanceState) {
+        match &state {
+            LiveInstanceState::Stopped => {
+                self.active_lock = None;
+                self.active_report = None;
+                self.stage = BootStage::Stopped;
+                self.status_msg = if self.probe.is_bootable() {
+                    "環境就緒，按「啟動並開啟 Google Play」即可建立或重開受管隔離 Android。".into()
+                } else {
+                    "偵測到缺少必要元件，請先確認下方診斷項目。".into()
+                };
+            }
+            LiveInstanceState::Checking => {
+                self.stage = BootStage::WaitingForAdbTarget;
+            }
+            LiveInstanceState::RunningNotReady { lock, reason } => {
+                self.active_lock = Some(lock.clone());
+                self.stage = BootStage::WaitingForBootCompleted;
+                self.status_msg = format!(
+                    "受管裝置（{}，PID {}）{reason}；未就緒前不標示可操作，但可隨時安全關機。",
+                    lock.serial, lock.pid
+                );
+            }
+            LiveInstanceState::Operational { lock, foreground } => {
+                self.active_lock = Some(lock.clone());
+                self.stage = BootStage::Ready;
+                self.status_msg = format!(
+                    "受管裝置（{}，PID {}）已可操作，保留目前前景（{foreground}），不會切走執行中遊戲。",
+                    lock.serial, lock.pid
+                );
+            }
+            LiveInstanceState::PlayStoreForeground { lock, foreground } => {
+                self.active_lock = Some(lock.clone());
+                self.stage = BootStage::Ready;
+                self.status_msg = format!(
+                    "受管裝置（{}，PID {}）已就緒且 Google Play 商店在前景（{foreground}）。",
+                    lock.serial, lock.pid
+                );
+            }
+            LiveInstanceState::StaleDead { lock } => {
+                self.active_lock = None;
+                self.active_report = None;
+                self.stage = BootStage::Stopped;
+                self.status_msg = format!(
+                    "偵測到前次受管行程（PID {}）已確認退出之殘留鎖檔，可點選「異常安全復原」或直接啟動清理。",
+                    lock.pid
+                );
+            }
+            LiveInstanceState::Error { code, message } => {
+                self.active_lock = None;
+                self.active_report = None;
+                self.stage = BootStage::Failed;
+                self.error_msg = Some(format!("[{code}] {message}"));
             }
         }
+        self.live_state = state;
     }
 
     fn refresh_env(&mut self) {
         self.error_msg = None;
         self.status_msg.clear();
-        self.sync_live_state();
-        if self.error_msg.is_none() && self.active_lock.is_none() {
+        self.sync_live_state_async();
+        if self.error_msg.is_none()
+            && self.live_state == LiveInstanceState::Stopped
+            && self.active_lock.is_none()
+        {
             self.status_msg = "已完成環境與隔離裝置狀態重新偵測。".into();
         }
     }
@@ -325,22 +451,31 @@ impl MandroiPlayerApp {
                 .map_err(|e| lifecycle::LifecycleError {
                     stage: BootStage::Ready,
                     code: "APK_PICKER_FAILED",
-                    message: format!("開啟檔案選取器失敗：{e}"),
-                    remediation: "確認 macOS 檔案對話框可用後重試。".into(),
+                    message: format!("無法執行系統檔案選取器：{e}"),
+                    remediation: "確認 /usr/bin/osascript 與 macOS 檔案對話框可用後重試。".into(),
                     vm_still_running: true,
                 })?;
-            if !o.status.success() {
-                return Ok("已取消安裝 APK。".into());
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            match classify_apk_picker_output(o.status.success(), o.status.code(), &stdout, &stderr)
+            {
+                ApkPickerOutcome::Cancelled => Ok("已由使用者取消安裝 APK。".into()),
+                ApkPickerOutcome::Failed(err) => Err(lifecycle::LifecycleError {
+                    stage: BootStage::Ready,
+                    code: "APK_PICKER_ERROR",
+                    message: err,
+                    remediation: "檢查 macOS 檔案對話框權限或重新執行安裝 APK。".into(),
+                    vm_still_running: true,
+                }),
+                ApkPickerOutcome::Selected(apk) => install_managed_apk(
+                    runner,
+                    &adb,
+                    &store,
+                    &lock,
+                    &apk,
+                    Duration::from_secs(90),
+                ),
             }
-            let apk = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
-            install_managed_apk(
-                runner,
-                &adb,
-                &store,
-                &lock,
-                &apk,
-                Duration::from_secs(90),
-            )
         });
     }
 
@@ -446,13 +581,11 @@ fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> bool {
 impl eframe::App for MandroiPlayerApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         if self.job.is_some() {
-            {
+            if self.live_state != LiveInstanceState::Checking && self.stage != BootStage::Stopping {
                 let p = self.progress.lock().unwrap();
-                if self.stage != BootStage::Stopping {
-                    self.stage = p.stage;
-                    if !p.detail.is_empty() {
-                        self.status_msg = p.detail.clone();
-                    }
+                self.stage = p.stage;
+                if !p.detail.is_empty() {
+                    self.status_msg = p.detail.clone();
                 }
             }
             ctx.request_repaint_after(Duration::from_millis(200));
@@ -467,6 +600,9 @@ impl eframe::App for MandroiPlayerApp {
                 },
             };
             match outcome {
+                JobOutcome::Probed(state) => {
+                    self.apply_probed_state(state);
+                }
                 JobOutcome::Booted(report, lock) => {
                     self.stage = BootStage::Ready;
                     self.status_msg = if report.reconnected {
@@ -481,6 +617,19 @@ impl eframe::App for MandroiPlayerApp {
                             report.boot_elapsed_ms as f64 / 1000.0
                         )
                     };
+                    if let Some(l) = lock.clone() {
+                        self.live_state = if lifecycle::is_play_or_signin_foreground(&report.foreground_window) {
+                            LiveInstanceState::PlayStoreForeground {
+                                lock: l,
+                                foreground: report.foreground_window.clone(),
+                            }
+                        } else {
+                            LiveInstanceState::Operational {
+                                lock: l,
+                                foreground: report.foreground_window.clone(),
+                            }
+                        };
+                    }
                     self.active_lock = lock;
                     self.active_report = Some(report);
                     self.error_msg = None;
@@ -491,6 +640,7 @@ impl eframe::App for MandroiPlayerApp {
                 }
                 JobOutcome::Stopped(msg) => {
                     self.stage = BootStage::Stopped;
+                    self.live_state = LiveInstanceState::Stopped;
                     self.active_lock = None;
                     self.active_report = None;
                     self.status_msg = msg;
@@ -498,6 +648,7 @@ impl eframe::App for MandroiPlayerApp {
                 }
                 JobOutcome::Recovered(msg) => {
                     self.stage = BootStage::Stopped;
+                    self.live_state = LiveInstanceState::Stopped;
                     self.active_lock = None;
                     self.active_report = None;
                     self.status_msg = msg;
@@ -508,9 +659,9 @@ impl eframe::App for MandroiPlayerApp {
                     vm_still_running,
                 } => {
                     self.error_msg = Some(message);
-                    // Re-sync truth from disk/OS so running VM stays controllable & safely stoppable!
-                    self.sync_live_state();
-                    if !vm_still_running && self.active_lock.is_none() {
+                    // Re-sync truth asynchronously so running VM stays controllable & safely stoppable!
+                    self.sync_live_state_async();
+                    if !vm_still_running && self.active_lock.is_none() && self.live_state != LiveInstanceState::Checking {
                         self.stage = BootStage::Failed;
                     }
                 }
@@ -556,6 +707,7 @@ impl eframe::App for MandroiPlayerApp {
                 ScrollArea::vertical().show(ui, |ui| {
                     let busy = self.job.is_some();
                     let is_running = self.is_vm_running();
+                    let is_operational = self.is_vm_operational();
 
                     // Main single-VM card
                     Frame::new()
@@ -596,17 +748,9 @@ impl eframe::App for MandroiPlayerApp {
                                     );
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let badge_col = match self.stage {
-                                        BootStage::Ready => MINT,
-                                        BootStage::Failed => ERR_RED,
-                                        BootStage::Stopped => SUBTLE,
-                                        _ => WARN_AMBER,
-                                    };
-                                    ui.label(
-                                        RichText::new(format!("● {}", self.stage.label()))
-                                            .color(badge_col)
-                                            .strong(),
-                                    );
+                                    let (badge_col, badge_text) =
+                                        live_state_badge(self.stage, &self.live_state);
+                                    ui.label(RichText::new(badge_text).color(badge_col).strong());
                                 });
                             });
 
@@ -621,7 +765,11 @@ impl eframe::App for MandroiPlayerApp {
                                         self.start_bootstrap();
                                     }
                                 } else {
-                                    if primary_button(ui, !busy, "開啟 Google Play") {
+                                    if primary_button(
+                                        ui,
+                                        !busy && is_operational,
+                                        "開啟 Google Play",
+                                    ) {
                                         self.start_open_play();
                                     }
                                     if ui.add_enabled(!busy, Button::new("安全關機")).clicked() {
@@ -750,7 +898,7 @@ impl eframe::App for MandroiPlayerApp {
                                     )
                                     .strong(),
                                 );
-                                ui.add_enabled_ui(!busy && is_running, |ui| {
+                                ui.add_enabled_ui(!busy && is_operational, |ui| {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label("自訂解析度");
                                         ui.add(
@@ -1086,4 +1234,74 @@ fn main() -> eframe::Result {
             Ok(Box::new(MandroiPlayerApp::new(shot)))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apk_picker_distinguishes_selected_user_cancel_and_execution_error() {
+        assert_eq!(
+            classify_apk_picker_output(true, Some(0), "/tmp/sample.apk\n", ""),
+            ApkPickerOutcome::Selected(PathBuf::from("/tmp/sample.apk"))
+        );
+        assert_eq!(
+            classify_apk_picker_output(false, Some(1), "", "execution error: User canceled. (-128)"),
+            ApkPickerOutcome::Cancelled
+        );
+        let non_cancel = classify_apk_picker_output(
+            false,
+            Some(1),
+            "",
+            "execution error: Not authorized to send Apple events to System Events. (-1743)",
+        );
+        assert!(
+            matches!(non_cancel, ApkPickerOutcome::Failed(ref m) if m.contains("-1743")),
+            "{non_cancel:?}"
+        );
+        let empty_ok = classify_apk_picker_output(true, Some(0), "   \n", "");
+        assert!(matches!(empty_ok, ApkPickerOutcome::Failed(_)), "{empty_ok:?}");
+    }
+
+    #[test]
+    fn live_state_badge_clearly_separates_checking_not_ready_operational_and_play_foreground() {
+        let lock = InstanceLock::new(
+            instance::DEFAULT_INSTANCE_ID,
+            PathBuf::from("/tmp/root"),
+            PathBuf::from("/tmp/root/avd/mandroiplayer-isolated-default.avd"),
+            100,
+            "Mon Dec 22 23:00:00 2026".into(),
+            5620,
+        );
+        let (_, checking) = live_state_badge(BootStage::WaitingForAdbTarget, &LiveInstanceState::Checking);
+        assert!(checking.contains("檢查中"), "{checking}");
+
+        let (_, not_ready) = live_state_badge(
+            BootStage::WaitingForBootCompleted,
+            &LiveInstanceState::RunningNotReady {
+                lock: lock.clone(),
+                reason: "offline".into(),
+            },
+        );
+        assert!(not_ready.contains("已在運行（未就緒）"), "{not_ready}");
+
+        let (_, op) = live_state_badge(
+            BootStage::Ready,
+            &LiveInstanceState::Operational {
+                lock: lock.clone(),
+                foreground: "com.example.game/.Main".into(),
+            },
+        );
+        assert!(op.contains("可操作"), "{op}");
+
+        let (_, play) = live_state_badge(
+            BootStage::Ready,
+            &LiveInstanceState::PlayStoreForeground {
+                lock,
+                foreground: "com.android.vending/.AssetBrowserActivity".into(),
+            },
+        );
+        assert!(play.contains("Play 在前景"), "{play}");
+    }
 }
