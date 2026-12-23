@@ -11,6 +11,7 @@ mod engine;
 mod instance;
 mod lifecycle;
 mod runtime;
+mod setup;
 
 use eframe::egui::*;
 use instance::{
@@ -23,8 +24,13 @@ use lifecycle::{
     LiveInstanceState, ReadyReport, ScopedSystemRunner,
 };
 use runtime::{DiagnosticSeverity, RuntimeMode, RuntimeOrigin, RuntimeProbe};
+use setup::{
+    run_first_run_setup, CurlDownloader, SetupProgressEvent, SetupResult, SetupSources,
+    OFFICIAL_TERMS_URL, REQUIRED_LICENSE_DISCLOSURES,
+};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -53,6 +59,7 @@ struct LiveProgress {
 enum JobOutcome {
     Probed(LiveInstanceState),
     Booted(ReadyReport, Option<InstanceLock>),
+    SetupCompleted(SetupResult),
     ActionMessage(String),
     Stopped(String),
     Recovered(String),
@@ -136,6 +143,11 @@ struct MandroiPlayerApp {
     custom_width: u32,
     custom_height: u32,
     custom_landscape: bool,
+    // Public GitHub candidate First-Run Runtime Setup (strictly user-consented)
+    setup_terms_accepted: bool,
+    setup_running: bool,
+    setup_cancel: Arc<AtomicBool>,
+    setup_progress: Arc<Mutex<Option<SetupProgressEvent>>>,
     progress: Arc<Mutex<LiveProgress>>,
     job: Option<thread::JoinHandle<JobOutcome>>,
     shot: Option<String>,
@@ -172,6 +184,10 @@ impl MandroiPlayerApp {
             custom_width,
             custom_height,
             custom_landscape: true,
+            setup_terms_accepted: false,
+            setup_running: false,
+            setup_cancel: Arc::new(AtomicBool::new(false)),
+            setup_progress: Arc::new(Mutex::new(None)),
             progress: Arc::new(Mutex::new(LiveProgress {
                 stage: BootStage::Stopped,
                 detail: String::new(),
@@ -586,6 +602,52 @@ impl MandroiPlayerApp {
             }
         }
     }
+
+    fn start_first_run_setup(&mut self) {
+        if !self.setup_terms_accepted {
+            self.error_msg = Some(
+                "請先自行閱讀並勾選同意 Google / Android SDK 官方條款，再開始下載與核實元件。"
+                    .into(),
+            );
+            return;
+        }
+        if self.probe.runtime_mode == RuntimeMode::BundledStandalone {
+            self.error_msg = Some(
+                "本機離線獨立版禁止自動連線下載外部元件；請改用公開版或重新建置離線包。".into(),
+            );
+            return;
+        }
+        let Ok(store) = self.store.clone() else {
+            self.error_msg = self.store.clone().err();
+            return;
+        };
+        let accepted = self.setup_terms_accepted;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.setup_cancel = Arc::clone(&cancel);
+        let setup_progress = Arc::clone(&self.setup_progress);
+        *setup_progress.lock().unwrap() = Some(SetupProgressEvent {
+            step_index: 0,
+            total_steps: 8,
+            message: "準備連線 Google 官方 Android SDK Repository…".into(),
+        });
+        self.setup_running = true;
+        self.error_msg = None;
+        self.status_msg = "正在執行使用者同意之首次執行環境準備與 SHA-1 核實…".into();
+
+        self.job = Some(thread::spawn(move || {
+            let sources = SetupSources::default();
+            let downloader = CurlDownloader;
+            match run_first_run_setup(&store, &sources, &downloader, accepted, &cancel, |ev| {
+                *setup_progress.lock().unwrap() = Some(ev);
+            }) {
+                Ok(res) => JobOutcome::SetupCompleted(res),
+                Err(err) => JobOutcome::Failed {
+                    message: err.to_string(),
+                    vm_still_running: false,
+                },
+            }
+        }));
+    }
 }
 
 fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> bool {
@@ -602,7 +664,14 @@ fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> bool {
 impl eframe::App for MandroiPlayerApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         if self.job.is_some() {
-            if self.live_state != LiveInstanceState::Checking && self.stage != BootStage::Stopping {
+            if self.setup_running {
+                if let Some(ev) = self.setup_progress.lock().unwrap().clone() {
+                    self.status_msg =
+                        format!("首次準備 ({}/{})：{}", ev.step_index, ev.total_steps, ev.message);
+                }
+            } else if self.live_state != LiveInstanceState::Checking
+                && self.stage != BootStage::Stopping
+            {
                 let p = self.progress.lock().unwrap();
                 self.stage = p.stage;
                 if !p.detail.is_empty() {
@@ -613,6 +682,7 @@ impl eframe::App for MandroiPlayerApp {
         }
 
         if self.job.as_ref().is_some_and(|j| j.is_finished()) {
+            self.setup_running = false;
             let outcome = match self.job.take().unwrap().join() {
                 Ok(o) => o,
                 Err(_) => JobOutcome::Failed {
@@ -654,6 +724,21 @@ impl eframe::App for MandroiPlayerApp {
                     self.active_lock = lock;
                     self.active_report = Some(report);
                     self.error_msg = None;
+                }
+                JobOutcome::SetupCompleted(res) => {
+                    *self.setup_progress.lock().unwrap() = None;
+                    let names: Vec<String> = res
+                        .installed_packages
+                        .iter()
+                        .map(|p| format!("{} ({})", p.id, p.revision))
+                        .collect();
+                    self.error_msg = None;
+                    self.probe = RuntimeProbe::detect();
+                    self.status_msg = format!(
+                        "首次環境準備完成（已通過 SHA-1 核實並安裝至受管可寫目錄 {}）：{}",
+                        res.runtime_root.display(),
+                        names.join("、")
+                    );
                 }
                 JobOutcome::ActionMessage(msg) => {
                     self.status_msg = msg;
@@ -859,6 +944,73 @@ impl eframe::App for MandroiPlayerApp {
                             });
                     } else if !self.status_msg.is_empty() {
                         ui.colored_label(MINT, &self.status_msg);
+                    }
+
+                    if self.probe.runtime_mode == RuntimeMode::Standard
+                        && !self.probe.is_bootable()
+                    {
+                        Frame::new()
+                            .fill(CARD_BG)
+                            .inner_margin(16)
+                            .corner_radius(10)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new("首次執行環境準備（需使用者明確同意 Google 官方條款）")
+                                        .size(15.)
+                                        .color(MINT)
+                                        .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "公開版 DMG 僅包含 MandroiPlayer 自有 MIT 原始碼與啟動器聲明，不預先內含 Android SDK 或 Google Play 系統映像。您可自行同意以下官方條款後，由本機直接從 Google 官方 Android SDK Repository 下載、逐檔進行大小與 SHA-1 雜湊核實，並安裝至受管可寫資料目錄（不修改 .app，也不動用 ~/.android）：",
+                                    )
+                                    .size(12.)
+                                    .color(SUBTLE),
+                                );
+                                for (lic_id, desc) in REQUIRED_LICENSE_DISCLOSURES {
+                                    ui.label(
+                                        RichText::new(format!("• [{lic_id}] {desc}"))
+                                            .size(12.)
+                                            .color(Color32::WHITE),
+                                    );
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("官方條款：{OFFICIAL_TERMS_URL}"))
+                                            .size(12.)
+                                            .color(SUBTLE),
+                                    );
+                                    if ui.button("於瀏覽器開啟官方條款").clicked() {
+                                        let _ = Command::new("/usr/bin/open")
+                                            .arg(OFFICIAL_TERMS_URL)
+                                            .spawn();
+                                    }
+                                });
+                                ui.add_space(4.);
+                                ui.add_enabled(
+                                    !busy,
+                                    Checkbox::new(
+                                        &mut self.setup_terms_accepted,
+                                        "我已自行閱讀並同意上述 Google / Android SDK 官方授權條款（android-sdk-license 與 android-sdk-arm-dbt-license），並授權下載上述元件至受管可寫目錄",
+                                    ),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    if primary_button(
+                                        ui,
+                                        !busy && self.setup_terms_accepted,
+                                        "開始下載並核實元件（SHA-1）",
+                                    ) {
+                                        self.start_first_run_setup();
+                                    }
+                                    if self.setup_running
+                                        && ui.button("取消下載").clicked()
+                                    {
+                                        self.setup_cancel.store(true, Ordering::Relaxed);
+                                        self.status_msg = "正在取消下載並清理暫存檔…".into();
+                                    }
+                                });
+                            });
                     }
 
                     if !self.probe.diagnostics.is_empty() {
