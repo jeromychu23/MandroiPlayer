@@ -125,6 +125,9 @@ impl ProbeEnv {
 }
 
 pub fn detect_bundle_runtime_mode(exe_path: Option<&Path>) -> RuntimeMode {
+    if env!("MANDROIPLAYER_BUILD_CHANNEL") == "local-standalone-offline" {
+        return RuntimeMode::BundledStandalone;
+    }
     let Some(exe) = exe_path else {
         return RuntimeMode::Standard;
     };
@@ -133,6 +136,12 @@ pub fn detect_bundle_runtime_mode(exe_path: Option<&Path>) -> RuntimeMode {
     };
     // 1. Authoritative Info.plist marker (`MandroiPlayerRuntimeMode = bundled-standalone`)
     let plist_path = contents_dir.join("Info.plist");
+    if plist_path.is_file() && std::process::Command::new("/usr/bin/plutil")
+        .args(["-extract", "MandroiPlayerRuntimeMode", "raw", "-o", "-"])
+        .arg(&plist_path).output().is_ok_and(|o| o.status.success()
+            && String::from_utf8_lossy(&o.stdout).trim() == "bundled-standalone") {
+        return RuntimeMode::BundledStandalone;
+    }
     if let Ok(plist_text) = fs::read_to_string(&plist_path) {
         if plist_declares_bundled_standalone(&plist_text) {
             return RuntimeMode::BundledStandalone;
@@ -710,6 +719,9 @@ mod tests {
             runtime_mode_override: None,
         };
 
+        #[cfg(target_os = "macos")]
+        assert!(std::process::Command::new("/usr/bin/plutil")
+            .args(["-convert", "binary1"]).arg(&plist).status().unwrap().success());
         // Case 1: bundled runtime directory completely absent -> NEVER falls back to external SDK!
         let p_absent = RuntimeProbe::detect_with_env(&make_env());
         assert_eq!(p_absent.runtime_mode, RuntimeMode::BundledStandalone);
