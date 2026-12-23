@@ -1159,15 +1159,7 @@ impl IsolatedStore {
         profile.dpi = TABLET_DEFAULT_DPI;
         // NEVER auto-reset user's custom `wm size`/`wm density` overrides unless explicitly requested!
         profile.pending_wm_override_reset = clear_wm_overrides;
-        self.save_profile(&profile)?;
-
-        // Also update existing config.ini display/tablet keys while preserving pinned image & disk size!
-        if config_path.is_file() {
-            let text = fs::read_to_string(&config_path)
-                .map_err(|e| format!("讀取既有 config.ini 失敗：{e}"))?;
-            let updated = patch_tablet_config_ini(&text, &profile);
-            atomic_write(&config_path, &updated)?;
-        }
+        self.write_display(&profile, &config_path, None)?;
 
         Ok(TabletMigrationResult {
             avd_id: avd_id.to_owned(),
@@ -1218,18 +1210,42 @@ impl IsolatedStore {
         if !bkp_profile.is_file() && !bkp_config.is_file() {
             return Err("找不到先前的平板遷移備份，無法執行回復。".into());
         }
+        let mut current = self.load_profile_for(avd_id)?;
         if bkp_profile.is_file() {
-            let content = fs::read_to_string(&bkp_profile)
-                .map_err(|e| format!("讀取備份 profile.ini 失敗：{e}"))?;
-            atomic_write(&profile_path, &content)?;
+            fs::read_to_string(&bkp_profile).map_err(|e| e.to_string())?;
+            let old = InstanceProfile::load_or_default(&bkp_profile);
+            current.width = old.width;
+            current.height = old.height;
+            current.dpi = old.dpi;
+            current.pending_wm_override_reset = old.pending_wm_override_reset;
         }
-        if bkp_config.is_file() {
-            let content = fs::read_to_string(&bkp_config)
-                .map_err(|e| format!("讀取備份 config.ini 失敗：{e}"))?;
-            atomic_write(&config_path, &content)?;
+        let saved = if bkp_config.is_file() {
+            Some(fs::read_to_string(&bkp_config).map_err(|e| e.to_string())?)
+        } else { None };
+        self.write_display(&current, &config_path, saved.as_deref())?;
+        fs::remove_dir_all(&backup_dir).map_err(|e| e.to_string())?;
+        Ok(current)
+    }
+
+    fn write_display(&self, profile: &InstanceProfile, path: &Path, saved: Option<&str>) -> Result<(), String> {
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            if saved.is_some() { return Err("Missing current config.ini".into()); }
+            return self.save_profile(profile);
         }
-        let _ = fs::remove_dir_all(&backup_dir);
-        self.load_profile_for(avd_id)
+        let before = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let after = if let Some(old) = saved {
+            let display = |line: &&str| line.split_once('=').is_some_and(|(k, _)| matches!(k.trim(),
+                "hw.device.name" | "hw.device.manufacturer" | "hw.screen" | "hw.initialOrientation" |
+                "hw.lcd.width" | "hw.lcd.height" | "hw.lcd.density" | "skin.name" | "skin.path" | "showDeviceFrame"));
+            before.lines().filter(|l| !display(l)).chain(old.lines().filter(display))
+                .map(|line| format!("{line}\n")).collect()
+        } else { patch_tablet_config_ini(&before, profile) };
+        atomic_write(path, &after)?;
+        if let Err(e) = self.save_profile(profile) {
+            atomic_write(path, &before).map_err(|err| format!("{e}; config rollback failed: {err}"))?;
+            return Err(e);
+        }
+        Ok(())
     }
 
     fn check_recovery(&self, id: &str) -> Result<(), String> {
@@ -2146,6 +2162,15 @@ mod tests {
         assert!(cfg.contains("disk.dataPartition.size=10G"));
 
         // 3) Revert restores exact pre-migration 1280x720@320dpi while keeping userdata 100% intact!
+        let mut expanded = store.load_profile_for(avd_id).unwrap();
+        expanded.disk_data_gib = 64;
+        store.save_profile(&expanded).unwrap();
+        let expanded_cfg = cfg.replace("size=10G", "size=64G");
+        fs::write(avd_dir.join("config.ini"), &expanded_cfg).unwrap();
+        let mut invalid = expanded.clone();
+        invalid.disk_data_gib = 10;
+        assert!(store.write_display(&invalid, &avd_dir.join("config.ini"), None).is_err());
+        assert_eq!(fs::read_to_string(avd_dir.join("config.ini")).unwrap(), expanded_cfg);
         let reverted = store
             .revert_tablet_profile(avd_id, |_| ProcessQuery::ConfirmedDead)
             .unwrap();
@@ -2155,6 +2180,9 @@ mod tests {
         assert_eq!(fs::read(&userdata).unwrap(), b"LEGACY_PHONE_USERDATA_INTACT");
         let cfg_rev = fs::read_to_string(avd_dir.join("config.ini")).unwrap();
         assert!(cfg_rev.contains("hw.lcd.density=320"));
+        assert!(cfg_rev.contains("disk.dataPartition.size=64G"));
+        assert_eq!(reverted.disk_data_gib, 64);
+        assert_eq!(reverted.pinned_sysdir, expanded.pinned_sysdir);
 
         let _ = fs::remove_dir_all(&root);
     }
