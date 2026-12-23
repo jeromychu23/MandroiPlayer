@@ -634,6 +634,68 @@ impl MandroiPlayerApp {
         }
     }
 
+    fn apply_tablet_migration(&mut self) {
+        if self.is_vm_running() {
+            self.error_msg = Some(
+                "受管裝置正在運行中；請先安全關機再套用桌面／平板大螢幕設定（避免活機重連誤報已生效）。"
+                    .into(),
+            );
+            return;
+        }
+        let Ok(store) = self.store.clone() else {
+            self.error_msg = self.store.clone().err();
+            return;
+        };
+        let avd_id = self.profile.id.clone();
+        match store.migrate_to_tablet_profile(&avd_id, instance::inspect_system_process) {
+            Ok(res) => {
+                if let Ok(p) = store.load_profile_for(&avd_id) {
+                    self.custom_width = p.width;
+                    self.custom_height = p.height;
+                    self.profile = p;
+                }
+                self.error_msg = None;
+                self.status_msg = format!(
+                    "已為 {} 套用可回復平板大螢幕設定（{}×{} @ {} DPI → {}×{} @ {} DPI，預期 sw{}dp >= 600dp）；既有 userdata-qemu.img 完整保留，下次冷開時自動套用並清除舊顯示覆寫。",
+                    res.avd_id,
+                    res.previous_width,
+                    res.previous_height,
+                    res.previous_dpi,
+                    res.new_width,
+                    res.new_height,
+                    res.new_dpi,
+                    res.expected_sw_dp
+                );
+            }
+            Err(e) => self.error_msg = Some(e),
+        }
+    }
+
+    fn revert_tablet_migration(&mut self) {
+        if self.is_vm_running() {
+            self.error_msg = Some("受管裝置執行中禁止回復開機硬體設定，請先安全關機。".into());
+            return;
+        }
+        let Ok(store) = self.store.clone() else {
+            self.error_msg = self.store.clone().err();
+            return;
+        };
+        let avd_id = self.profile.id.clone();
+        match store.revert_tablet_profile(&avd_id, instance::inspect_system_process) {
+            Ok(p) => {
+                self.custom_width = p.width;
+                self.custom_height = p.height;
+                self.profile = p;
+                self.error_msg = None;
+                self.status_msg = format!(
+                    "已還原 {} 至遷移前設定（{}×{} @ {} DPI），既有 userdata-qemu.img 完整保留。",
+                    self.profile.id, self.profile.width, self.profile.height, self.profile.dpi
+                );
+            }
+            Err(e) => self.error_msg = Some(e),
+        }
+    }
+
     fn refresh_storage_snapshots(&mut self) {
         if let Ok(store) = &self.store {
             self.managed_instances = store.list_managed_instances();
@@ -833,7 +895,17 @@ impl eframe::App for MandroiPlayerApp {
                 }
                 JobOutcome::Booted(report, lock) => {
                     self.stage = BootStage::Ready;
-                    self.status_msg = if report.reconnected {
+                    self.status_msg = if report.reconnected && report.hardware_changes_pending_restart {
+                        format!(
+                            "已安全重連執行中的受管裝置（{}，實測 sw{}dp），保留現有畫面；新保存的平板硬體設定尚未生效，請於安全關機重開後套用。",
+                            report.serial,
+                            report
+                                .display_metrics
+                                .smallest_screen_width_dp
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "?".into())
+                        )
+                    } else if report.reconnected {
                         format!(
                             "已安全重連執行中的受管裝置（{}），保留現有畫面。",
                             report.serial
@@ -1060,14 +1132,28 @@ impl eframe::App for MandroiPlayerApp {
                                 });
                             }
                             if let Some(report) = &self.active_report {
+                                let sw_label = report
+                                    .display_metrics
+                                    .smallest_screen_width_dp
+                                    .map(|v| format!("sw{v}dp"))
+                                    .unwrap_or_else(|| "sw?dp".into());
                                 ui.label(
                                     RichText::new(format!(
-                                        "顯示：{} / {} · Play 商店：已啟用 · Play 服務：已啟用",
-                                        report.wm_size, report.wm_density
+                                        "顯示：{} / {} · 系統分類：{} ({}) · Play 商店：已啟用 · Play 服務：已啟用",
+                                        report.wm_size,
+                                        report.wm_density,
+                                        sw_label,
+                                        report.display_metrics.screen_layout_size
                                     ))
                                     .size(12.)
                                     .color(SUBTLE),
                                 );
+                                if report.hardware_changes_pending_restart {
+                                    ui.colored_label(
+                                        WARN_AMBER,
+                                        "注意：目前為活機重連，新的桌面／平板硬體設定（config.ini）尚未生效；請先「安全關機」再重開才會套用。",
+                                    );
+                                }
                                 ui.label(
                                     RichText::new(format!("前景狀態：{}", report.foreground_window))
                                         .size(12.)
@@ -1230,6 +1316,22 @@ impl eframe::App for MandroiPlayerApp {
                                             {
                                                 self.apply_preset(preset);
                                             }
+                                        }
+                                        if ui
+                                            .button("套用可回復平板大螢幕預設（保留資料）")
+                                            .clicked()
+                                        {
+                                            self.apply_tablet_migration();
+                                        }
+                                        let has_bkp = self
+                                            .store
+                                            .as_ref()
+                                            .map(|s| s.has_tablet_migration_backup(&self.profile.id))
+                                            .unwrap_or(false);
+                                        if has_bkp
+                                            && ui.button("回復遷移前顯示設定").clicked()
+                                        {
+                                            self.revert_tablet_migration();
                                         }
                                     });
                                 });
@@ -1585,6 +1687,59 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
         }
     }
 
+    if has_flag(args, "--apply-tablet-profile") {
+        let store = match IsolatedStore::resolve(data_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("TABLET_MIGRATE_FAIL: {e}");
+                return Some(1);
+            }
+        };
+        match store.migrate_to_tablet_profile(&avd_id, instance::inspect_system_process) {
+            Ok(res) => {
+                println!("TABLET_MIGRATE_OK=true");
+                println!("avd_id={}", res.avd_id);
+                println!(
+                    "previous={}x{}@{}dpi",
+                    res.previous_width, res.previous_height, res.previous_dpi
+                );
+                println!(
+                    "new={}x{}@{}dpi",
+                    res.new_width, res.new_height, res.new_dpi
+                );
+                println!("expected_smallest_screen_width_dp={}", res.expected_sw_dp);
+                println!("backup_created={}", res.backup_created);
+                return Some(0);
+            }
+            Err(e) => {
+                eprintln!("TABLET_MIGRATE_FAIL: {e}");
+                return Some(1);
+            }
+        }
+    }
+
+    if has_flag(args, "--revert-tablet-profile") {
+        let store = match IsolatedStore::resolve(data_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("TABLET_REVERT_FAIL: {e}");
+                return Some(1);
+            }
+        };
+        match store.revert_tablet_profile(&avd_id, instance::inspect_system_process) {
+            Ok(p) => {
+                println!("TABLET_REVERT_OK=true");
+                println!("avd_id={}", p.id);
+                println!("restored={}x{}@{}dpi", p.width, p.height, p.dpi);
+                return Some(0);
+            }
+            Err(e) => {
+                eprintln!("TABLET_REVERT_FAIL: {e}");
+                return Some(1);
+            }
+        }
+    }
+
     if has_flag(args, "--recover") {
         let probe = RuntimeProbe::detect_with_data_dir(data_dir.as_deref());
         let store = match IsolatedStore::resolve(data_dir) {
@@ -1719,6 +1874,21 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
                 println!("boot_elapsed_ms={}", report.boot_elapsed_ms);
                 println!("wm_size={}", report.wm_size);
                 println!("wm_density={}", report.wm_density);
+                if let Some(sw) = report.display_metrics.smallest_screen_width_dp {
+                    println!("smallest_screen_width_dp={sw}");
+                }
+                println!("screen_layout_size={}", report.display_metrics.screen_layout_size);
+                println!(
+                    "is_tablet_large_screen={}",
+                    report.display_metrics.is_tablet_large_screen
+                );
+                println!(
+                    "hardware_changes_pending_restart={}",
+                    report.hardware_changes_pending_restart
+                );
+                if !report.display_metrics.raw_am_config.is_empty() {
+                    println!("am_config={}", report.display_metrics.raw_am_config);
+                }
                 println!("play_store_path={}", report.play.play_store_path);
                 println!("play_store_enabled={}", report.play.play_store_enabled);
                 println!("play_services_path={}", report.play.play_services_path);

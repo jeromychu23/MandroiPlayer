@@ -53,18 +53,35 @@ pub struct DisplayPreset {
 
 pub const DISPLAY_PRESETS: [DisplayPreset; 2] = [
     DisplayPreset {
-        label: "1080p 橫向（1920 × 1080 · 270 DPI）",
+        label: "1080p 桌面／平板寬版（1920 × 1080 · 240 DPI · sw720dp）",
         width: 1920,
         height: 1080,
-        dpi: 270,
+        dpi: 240,
     },
     DisplayPreset {
-        label: "2K 橫向（2560 × 1440 · 360 DPI）",
+        label: "2K 桌面／平板寬版（2560 × 1440 · 280 DPI · sw822dp）",
         width: 2560,
         height: 1440,
-        dpi: 360,
+        dpi: 280,
     },
 ];
+
+pub const TABLET_DEFAULT_WIDTH: u32 = 1920;
+pub const TABLET_DEFAULT_HEIGHT: u32 = 1080;
+pub const TABLET_DEFAULT_DPI: u32 = 240;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabletMigrationResult {
+    pub avd_id: String,
+    pub previous_width: u32,
+    pub previous_height: u32,
+    pub previous_dpi: u32,
+    pub new_width: u32,
+    pub new_height: u32,
+    pub new_dpi: u32,
+    pub expected_sw_dp: u32,
+    pub backup_created: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstanceProfile {
@@ -80,6 +97,9 @@ pub struct InstanceProfile {
     /// Once provisioned, an existing AVD stays pinned to this image even if newer SDK images are installed.
     pub pinned_sysdir: Option<String>,
     pub pinned_api_dir: Option<String>,
+    /// When true (set by reversible tablet migration), the next cold boot clears stale
+    /// `wm size` / `wm density` overrides so the tablet `sw>=600dp` profile actually takes effect.
+    pub pending_wm_override_reset: bool,
 }
 
 impl Default for InstanceProfile {
@@ -89,17 +109,22 @@ impl Default for InstanceProfile {
             display_name: "MandroiPlayer Android".into(),
             vcpu: 4,
             ram_mib: 6144,
-            width: 1920,
-            height: 1080,
-            dpi: 270,
+            width: TABLET_DEFAULT_WIDTH,
+            height: TABLET_DEFAULT_HEIGHT,
+            dpi: TABLET_DEFAULT_DPI,
             disk_data_gib: crate::storage::DEFAULT_DISK_DATA_GIB,
             pinned_sysdir: None,
             pinned_api_dir: None,
+            pending_wm_override_reset: false,
         }
     }
 }
 
 impl InstanceProfile {
+    pub fn expected_smallest_screen_width_dp(&self) -> u32 {
+        self.width.min(self.height).saturating_mul(160) / self.dpi.max(1)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         validate_isolated_avd_id(&self.id)?;
         if !(2..=12).contains(&self.vcpu) {
@@ -151,6 +176,9 @@ impl InstanceProfile {
         if let Some(api) = &self.pinned_api_dir {
             body.push_str(&format!("pinned_api_dir={api}\n"));
         }
+        if self.pending_wm_override_reset {
+            body.push_str("pending_wm_override_reset=true\n");
+        }
         body
     }
 
@@ -199,6 +227,7 @@ impl InstanceProfile {
                 }
                 "pinned_sysdir" if !v.is_empty() => p.pinned_sysdir = Some(v.to_owned()),
                 "pinned_api_dir" if !v.is_empty() => p.pinned_api_dir = Some(v.to_owned()),
+                "pending_wm_override_reset" => p.pending_wm_override_reset = v == "true",
                 _ => {}
             }
         }
@@ -1037,6 +1066,170 @@ impl IsolatedStore {
         format!("{base}-{secs}")
     }
 
+    pub fn tablet_migration_backup_dir(&self, avd_id: &str) -> Result<PathBuf, String> {
+        Ok(self.instance_dir(avd_id)?.join("pre-tablet-backup"))
+    }
+
+    pub fn has_tablet_migration_backup(&self, avd_id: &str) -> bool {
+        self.tablet_migration_backup_dir(avd_id)
+            .map(|d| d.join("profile.ini").is_file() || d.join("config.ini").is_file())
+            .unwrap_or(false)
+    }
+
+    /// Reversibly applies the desktop/tablet large-screen profile (`1920x1080 @ 240 DPI`, `sw720dp >= 600dp`)
+    /// to an existing offline managed AVD WITHOUT wiping `userdata-qemu.img` or changing the pinned image.
+    /// Saves original `profile.ini` and `config.ini` under `pre-tablet-backup/` so it can be reverted.
+    pub fn migrate_to_tablet_profile<F>(
+        &self,
+        avd_id: &str,
+        inspect_process: F,
+    ) -> Result<TabletMigrationResult, String>
+    where
+        F: Fn(u32) -> ProcessQuery,
+    {
+        validate_isolated_avd_id(avd_id)?;
+        let _op_guard = OperationMutexGuard::try_acquire(self, avd_id, "tablet-migrate")?;
+        match self.inspect_lock(avd_id, inspect_process) {
+            LockInspection::NoLock | LockInspection::StaleDead { .. } => {}
+            LockInspection::ActiveManaged(lock) => {
+                return Err(format!(
+                    "VM_RUNNING_REFUSE_MIGRATE: 受管裝置 {}（{}，PID {}）仍在執行中；請先安全關機再套用桌面／平板硬體設定（避免在活機重連時誤報已生效）。",
+                    lock.avd_id, lock.serial, lock.pid
+                ));
+            }
+            LockInspection::QueryUnavailable { lock, reason } => {
+                return Err(format!(
+                    "PROCESS_QUERY_UNAVAILABLE: 無法確認 PID {} 是否已關機（{reason}），已拒絕修改硬體設定。",
+                    lock.pid
+                ));
+            }
+            LockInspection::IdentityConflict { lock, reason } => {
+                return Err(format!(
+                    "PROCESS_IDENTITY_MISMATCH: PID {} 身分衝突（{reason}），已拒絕修改硬體設定。",
+                    lock.pid
+                ));
+            }
+            LockInspection::UnreadableOrCorrupt(reason) => {
+                return Err(format!(
+                    "LOCK_CORRUPTED_OR_UNREADABLE: 鎖檔無法讀取（{reason}），已拒絕修改硬體設定。"
+                ));
+            }
+        }
+
+        let profile_path = self.profile_path(avd_id)?;
+        let avd_dir = self.avd_dir(avd_id)?;
+        let config_path = avd_dir.join("config.ini");
+        let backup_dir = self.tablet_migration_backup_dir(avd_id)?;
+        let bkp_profile = backup_dir.join("profile.ini");
+        let bkp_config = backup_dir.join("config.ini");
+        for p in [
+            &profile_path,
+            &avd_dir,
+            &config_path,
+            &backup_dir,
+            &bkp_profile,
+            &bkp_config,
+        ] {
+            self.ensure_safe_managed_path(p)?;
+        }
+
+        let mut profile = self.load_profile_for(avd_id)?;
+        let (prev_w, prev_h, prev_dpi) = (profile.width, profile.height, profile.dpi);
+
+        // Preserve original pre-migration backup once (never overwrite first backup on repeated calls)
+        let mut backup_created = false;
+        if !self.has_tablet_migration_backup(avd_id) {
+            fs::create_dir_all(&backup_dir)
+                .map_err(|e| format!("建立平板遷移備份目錄失敗：{e}"))?;
+            if profile_path.is_file() {
+                fs::copy(&profile_path, &bkp_profile)
+                    .map_err(|e| format!("備份 profile.ini 失敗：{e}"))?;
+                backup_created = true;
+            }
+            if config_path.is_file() {
+                fs::copy(&config_path, &bkp_config)
+                    .map_err(|e| format!("備份 config.ini 失敗：{e}"))?;
+                backup_created = true;
+            }
+        }
+
+        profile.width = TABLET_DEFAULT_WIDTH;
+        profile.height = TABLET_DEFAULT_HEIGHT;
+        profile.dpi = TABLET_DEFAULT_DPI;
+        profile.pending_wm_override_reset = true;
+        self.save_profile(&profile)?;
+
+        // Also update existing config.ini display/tablet keys while preserving pinned image & disk size!
+        if config_path.is_file() {
+            let text = fs::read_to_string(&config_path)
+                .map_err(|e| format!("讀取既有 config.ini 失敗：{e}"))?;
+            let updated = patch_tablet_config_ini(&text, &profile);
+            atomic_write(&config_path, &updated)?;
+        }
+
+        Ok(TabletMigrationResult {
+            avd_id: avd_id.to_owned(),
+            previous_width: prev_w,
+            previous_height: prev_h,
+            previous_dpi: prev_dpi,
+            new_width: profile.width,
+            new_height: profile.height,
+            new_dpi: profile.dpi,
+            expected_sw_dp: profile.expected_smallest_screen_width_dp(),
+            backup_created,
+        })
+    }
+
+    /// Reverts the reversible tablet profile migration back to the pre-migration `profile.ini` & `config.ini`
+    /// WITHOUT touching `userdata-qemu.img*`.
+    pub fn revert_tablet_profile<F>(
+        &self,
+        avd_id: &str,
+        inspect_process: F,
+    ) -> Result<InstanceProfile, String>
+    where
+        F: Fn(u32) -> ProcessQuery,
+    {
+        validate_isolated_avd_id(avd_id)?;
+        let _op_guard = OperationMutexGuard::try_acquire(self, avd_id, "tablet-revert")?;
+        match self.inspect_lock(avd_id, inspect_process) {
+            LockInspection::NoLock | LockInspection::StaleDead { .. } => {}
+            LockInspection::ActiveManaged(lock) => {
+                return Err(format!(
+                    "VM_RUNNING_REFUSE_REVERT: 受管裝置 {}（{}，PID {}）仍在執行中，請先安全關機再回復顯示設定。",
+                    lock.avd_id, lock.serial, lock.pid
+                ));
+            }
+            _ => {
+                return Err("無法確認裝置已安全關機，已拒絕回復顯示設定。".into());
+            }
+        }
+
+        let backup_dir = self.tablet_migration_backup_dir(avd_id)?;
+        let bkp_profile = backup_dir.join("profile.ini");
+        let bkp_config = backup_dir.join("config.ini");
+        let profile_path = self.profile_path(avd_id)?;
+        let config_path = self.avd_dir(avd_id)?.join("config.ini");
+        for p in [&backup_dir, &bkp_profile, &bkp_config, &profile_path, &config_path] {
+            self.ensure_safe_managed_path(p)?;
+        }
+        if !bkp_profile.is_file() && !bkp_config.is_file() {
+            return Err("找不到先前的平板遷移備份，無法執行回復。".into());
+        }
+        if bkp_profile.is_file() {
+            let content = fs::read_to_string(&bkp_profile)
+                .map_err(|e| format!("讀取備份 profile.ini 失敗：{e}"))?;
+            atomic_write(&profile_path, &content)?;
+        }
+        if bkp_config.is_file() {
+            let content = fs::read_to_string(&bkp_config)
+                .map_err(|e| format!("讀取備份 config.ini 失敗：{e}"))?;
+            atomic_write(&config_path, &content)?;
+        }
+        let _ = fs::remove_dir_all(&backup_dir);
+        self.load_profile_for(avd_id)
+    }
+
     pub fn load_profile_for(&self, avd_id: &str) -> Result<InstanceProfile, String> {
         validate_isolated_avd_id(avd_id)?;
         let path = self.profile_path(avd_id)?;
@@ -1323,6 +1516,9 @@ pub fn render_landscape_play_config(profile: &InstanceProfile, image: &PlaySyste
          tag.id=google_apis_playstore\n\
          tag.display=Google Play\n\
          PlayStore.enabled=true\n\
+         hw.device.name=tablet\n\
+         hw.device.manufacturer=Generic\n\
+         hw.screen=multi-touch\n\
          hw.gpu.enabled=yes\n\
          hw.gpu.mode=auto\n\
          hw.initialOrientation=landscape\n\
@@ -1344,7 +1540,7 @@ pub fn render_landscape_play_config(profile: &InstanceProfile, image: &PlaySyste
          fastboot.forceFastBoot=no\n\
          skin.dynamic=yes\n\
          skin.name={skin}\n\
-         skin.path={skin}\n\
+         skin.path=_no_skin\n\
          showDeviceFrame=no\n",
         id = profile.id,
         name = profile.display_name,
@@ -1357,6 +1553,42 @@ pub fn render_landscape_play_config(profile: &InstanceProfile, image: &PlaySyste
         dpi = profile.dpi,
         skin = skin
     )
+}
+
+fn patch_tablet_config_ini(existing: &str, profile: &InstanceProfile) -> String {
+    let skin = format!("{}x{}", profile.width, profile.height);
+    let overrides: [(&str, String); 10] = [
+        ("hw.device.name", "tablet".into()),
+        ("hw.device.manufacturer", "Generic".into()),
+        ("hw.screen", "multi-touch".into()),
+        ("hw.initialOrientation", "landscape".into()),
+        ("hw.lcd.width", profile.width.to_string()),
+        ("hw.lcd.height", profile.height.to_string()),
+        ("hw.lcd.density", profile.dpi.to_string()),
+        ("skin.name", skin),
+        ("skin.path", "_no_skin".into()),
+        ("showDeviceFrame", "no".into()),
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = String::with_capacity(existing.len() + 256);
+    for line in existing.lines() {
+        if let Some((k, _)) = line.split_once('=') {
+            let kt = k.trim();
+            if let Some((_, new_v)) = overrides.iter().find(|(ok, _)| *ok == kt) {
+                out.push_str(&format!("{kt}={new_v}\n"));
+                seen.insert(kt);
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    for (k, v) in &overrides {
+        if !seen.contains(k) {
+            out.push_str(&format!("{k}={v}\n"));
+        }
+    }
+    out
 }
 
 pub fn allocate_managed_port() -> Result<u16, String> {
@@ -1839,5 +2071,72 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn default_tablet_profile_and_reversible_migration_preserve_userdata_and_pin() {
+        let root = temp_root("tablet-migrate");
+        let store = IsolatedStore::resolve(Some(root.clone())).unwrap();
+        let img = fake_play_image("android-37.0", (37, 0));
+
+        // 1) New default profile is tablet sw720dp >= 600dp with no phone device frame
+        let def = InstanceProfile::default();
+        assert_eq!((def.width, def.height, def.dpi), (1920, 1080, 240));
+        assert_eq!(def.expected_smallest_screen_width_dp(), 720);
+        let rendered = render_landscape_play_config(&def, &img);
+        assert!(rendered.contains("hw.device.name=tablet"));
+        assert!(rendered.contains("hw.initialOrientation=landscape"));
+        assert!(rendered.contains("hw.lcd.width=1920"));
+        assert!(rendered.contains("hw.lcd.height=1080"));
+        assert!(rendered.contains("hw.lcd.density=240"));
+        assert!(rendered.contains("skin.path=_no_skin"));
+        assert!(rendered.contains("showDeviceFrame=no"));
+
+        // 2) Legacy phone AVD (1280x720 @ 320dpi => sw360dp) migrates reversibly WITHOUT wiping userdata!
+        let avd_id = DEFAULT_INSTANCE_ID;
+        let mut phone = InstanceProfile::default();
+        phone.width = 1280;
+        phone.height = 720;
+        phone.dpi = 320;
+        phone.disk_data_gib = 10;
+        phone.pinned_sysdir = Some(img.rel_sysdir.clone());
+        phone.pinned_api_dir = Some(img.api_dir.clone());
+        store.ensure_avd_provisioned(&mut phone, &img).unwrap();
+
+        let avd_dir = store.avd_dir(avd_id).unwrap();
+        let userdata = avd_dir.join("userdata-qemu.img");
+        fs::write(&userdata, b"LEGACY_PHONE_USERDATA_INTACT").unwrap();
+
+        let res = store
+            .migrate_to_tablet_profile(avd_id, |_| ProcessQuery::ConfirmedDead)
+            .unwrap();
+        assert_eq!((res.previous_width, res.previous_height, res.previous_dpi), (1280, 720, 320));
+        assert_eq!((res.new_width, res.new_height, res.new_dpi), (1920, 1080, 240));
+        assert_eq!(res.expected_sw_dp, 720);
+        assert!(res.backup_created);
+        assert!(store.has_tablet_migration_backup(avd_id));
+
+        let migrated = store.load_profile_for(avd_id).unwrap();
+        assert_eq!((migrated.width, migrated.height, migrated.dpi), (1920, 1080, 240));
+        assert!(migrated.pending_wm_override_reset);
+        assert_eq!(migrated.pinned_sysdir.as_deref(), Some(img.rel_sysdir.as_str()));
+        assert_eq!(fs::read(&userdata).unwrap(), b"LEGACY_PHONE_USERDATA_INTACT");
+        let cfg = fs::read_to_string(avd_dir.join("config.ini")).unwrap();
+        assert!(cfg.contains("hw.lcd.density=240"));
+        assert!(cfg.contains("hw.device.name=tablet"));
+        assert!(cfg.contains("disk.dataPartition.size=10G"));
+
+        // 3) Revert restores exact pre-migration 1280x720@320dpi while keeping userdata 100% intact!
+        let reverted = store
+            .revert_tablet_profile(avd_id, |_| ProcessQuery::ConfirmedDead)
+            .unwrap();
+        assert_eq!((reverted.width, reverted.height, reverted.dpi), (1280, 720, 320));
+        assert!(!reverted.pending_wm_override_reset);
+        assert!(!store.has_tablet_migration_backup(avd_id));
+        assert_eq!(fs::read(&userdata).unwrap(), b"LEGACY_PHONE_USERDATA_INTACT");
+        let cfg_rev = fs::read_to_string(avd_dir.join("config.ini")).unwrap();
+        assert!(cfg_rev.contains("hw.lcd.density=320"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

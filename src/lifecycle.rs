@@ -101,6 +101,18 @@ pub struct PlayAvailability {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestDisplayMetrics {
+    pub effective_width: Option<u32>,
+    pub effective_height: Option<u32>,
+    pub effective_dpi: Option<u32>,
+    pub smallest_screen_width_dp: Option<u32>,
+    pub screen_layout_size: String,
+    pub is_tablet_large_screen: bool,
+    pub has_wm_override: bool,
+    pub raw_am_config: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadyReport {
     pub instance_uid: String,
     pub avd_id: String,
@@ -113,6 +125,10 @@ pub struct ReadyReport {
     pub boot_elapsed_ms: u128,
     pub wm_size: String,
     pub wm_density: String,
+    pub display_metrics: GuestDisplayMetrics,
+    /// True when reconnecting to a live VM whose running hardware (size/DPI) differs from
+    /// saved profile/config.ini — NEVER falsely reports new hardware as active until cold restart!
+    pub hardware_changes_pending_restart: bool,
     pub play: PlayAvailability,
     pub foreground_window: String,
     pub storage: StorageReport,
@@ -1282,6 +1298,7 @@ where
                 profile.id.clone(),
                 "-port".into(),
                 port.to_string(),
+                "-no-skin".into(),
                 "-no-snapshot".into(),
                 "-no-boot-anim".into(),
                 "-no-metrics".into(),
@@ -1618,14 +1635,41 @@ where
     );
     let play = verify_google_play_ready(runner, adb, store, &lock, timeouts.command_timeout)?;
 
-    let wm_size = runner
+    // On COLD boot after a reversible tablet migration, clear stale phone `wm size`/`wm density` overrides
+    // so the new tablet hardware profile (`sw>=600dp`) actually takes effect! NEVER run on live reconnect!
+    if !reconnected && profile.pending_wm_override_reset {
+        let _ = runner.run(
+            adb,
+            &adb_args(&lock.serial, &["shell", "wm", "size", "reset"]),
+            timeouts.command_timeout,
+        );
+        let _ = runner.run(
+            adb,
+            &adb_args(&lock.serial, &["shell", "wm", "density", "reset"]),
+            timeouts.command_timeout,
+        );
+        let mut cleared = profile.clone();
+        cleared.pending_wm_override_reset = false;
+        let _ = store.save_profile(&cleared);
+    }
+
+    let wm_size_raw = runner
         .run(adb, &adb_args(&lock.serial, &["shell", "wm", "size"]), timeouts.command_timeout)
-        .map(|r| r.stdout.replace('\n', " / "))
+        .map(|r| r.stdout)
         .unwrap_or_default();
-    let wm_density = runner
+    let wm_density_raw = runner
         .run(adb, &adb_args(&lock.serial, &["shell", "wm", "density"]), timeouts.command_timeout)
-        .map(|r| r.stdout.replace('\n', " / "))
+        .map(|r| r.stdout)
         .unwrap_or_default();
+    let am_config_raw = runner
+        .run(adb, &adb_args(&lock.serial, &["shell", "am", "get-config"]), timeouts.command_timeout)
+        .map(|r| r.stdout)
+        .unwrap_or_default();
+    let wm_size = wm_size_raw.replace('\n', " / ");
+    let wm_density = wm_density_raw.replace('\n', " / ");
+    let display_metrics = parse_guest_display_metrics(&wm_size_raw, &wm_density_raw, &am_config_raw);
+    let hardware_changes_pending_restart =
+        reconnected && live_hardware_differs_from_profile(&display_metrics, &profile);
 
     let guest_data = runner
         .run(
@@ -1688,10 +1732,124 @@ where
         boot_elapsed_ms: started_at.elapsed().as_millis(),
         wm_size,
         wm_density,
+        display_metrics,
+        hardware_changes_pending_restart,
         play,
         foreground_window,
         storage,
     })
+}
+
+/// Parses Android guest `wm size`, `wm density`, and `am get-config` into real large-screen metrics.
+pub fn parse_guest_display_metrics(
+    wm_size_stdout: &str,
+    wm_density_stdout: &str,
+    am_config_stdout: &str,
+) -> GuestDisplayMetrics {
+    let parse_wh = |line: &str| -> Option<(u32, u32)> {
+        let (_, rhs) = line.split_once(':')?;
+        let (a, b) = rhs.trim().split_once('x')?;
+        Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+    };
+    let parse_d = |line: &str| -> Option<u32> {
+        let (_, rhs) = line.split_once(':')?;
+        rhs.trim().parse().ok()
+    };
+
+    let mut phys_wh = None;
+    let mut ov_wh = None;
+    for l in wm_size_stdout.lines() {
+        let t = l.trim();
+        if t.starts_with("Override size:") {
+            ov_wh = parse_wh(t);
+        } else if t.starts_with("Physical size:") {
+            phys_wh = parse_wh(t);
+        }
+    }
+    let mut phys_dpi = None;
+    let mut ov_dpi = None;
+    for l in wm_density_stdout.lines() {
+        let t = l.trim();
+        if t.starts_with("Override density:") {
+            ov_dpi = parse_d(t);
+        } else if t.starts_with("Physical density:") {
+            phys_dpi = parse_d(t);
+        }
+    }
+
+    let has_wm_override = ov_wh.is_some() || ov_dpi.is_some();
+    let effective_wh = ov_wh.or(phys_wh);
+    let effective_dpi = ov_dpi.or(phys_dpi);
+
+    // Parse `sw720dp` and `xlarge`/`large`/`normal`/`small` from `am get-config`
+    let raw_am_config = am_config_stdout
+        .lines()
+        .find(|l| l.contains("dp-"))
+        .or_else(|| am_config_stdout.lines().find(|l| !l.trim().is_empty()))
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+
+    let mut parsed_sw: Option<u32> = None;
+    let mut layout_size = String::new();
+    for tok in raw_am_config.split('-') {
+        if let Some(rest) = tok.strip_prefix("sw").and_then(|s| s.strip_suffix("dp")) {
+            if let Ok(v) = rest.parse::<u32>() {
+                parsed_sw = Some(v);
+            }
+        } else if matches!(tok, "xlarge" | "large" | "normal" | "small") {
+            layout_size = tok.to_owned();
+        }
+    }
+
+    let computed_sw = match (effective_wh, effective_dpi) {
+        (Some((w, h)), Some(dpi)) if dpi > 0 => Some(w.min(h).saturating_mul(160) / dpi),
+        _ => None,
+    };
+    let smallest_screen_width_dp = parsed_sw.or(computed_sw);
+    let is_tablet_large_screen = smallest_screen_width_dp.is_some_and(|sw| sw >= 600);
+    if layout_size.is_empty() {
+        layout_size = match smallest_screen_width_dp {
+            Some(sw) if sw >= 720 => "xlarge(estimated)".into(),
+            Some(sw) if sw >= 600 => "large(estimated)".into(),
+            Some(_) => "normal(estimated)".into(),
+            None => "unknown".into(),
+        };
+    }
+
+    GuestDisplayMetrics {
+        effective_width: effective_wh.map(|(w, _)| w),
+        effective_height: effective_wh.map(|(_, h)| h),
+        effective_dpi,
+        smallest_screen_width_dp,
+        screen_layout_size: layout_size,
+        is_tablet_large_screen,
+        has_wm_override,
+        raw_am_config,
+    }
+}
+
+/// Returns true if the running VM's actual effective display dimensions/DPI differ from `profile`
+/// (ignoring portrait/landscape axis swap of the exact same physical panel).
+pub fn live_hardware_differs_from_profile(
+    metrics: &GuestDisplayMetrics,
+    profile: &InstanceProfile,
+) -> bool {
+    let size_diff = match (metrics.effective_width, metrics.effective_height) {
+        (Some(w), Some(h)) => {
+            let live_pair = (w.max(h), w.min(h));
+            let prof_pair = (
+                profile.width.max(profile.height),
+                profile.width.min(profile.height),
+            );
+            live_pair != prof_pair
+        }
+        _ => false,
+    };
+    let dpi_diff = metrics
+        .effective_dpi
+        .is_some_and(|d| d != profile.dpi);
+    size_diff || dpi_diff
 }
 
 /// Safely shuts down ONLY the 4D-verified managed isolated instance.
@@ -4833,6 +4991,130 @@ while left and time.monotonic()<end:
             crate::instance::DEFAULT_STANDALONE_ADB_PORT,
             5037,
             "standalone default ADB port must never collide with system 5037"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guest_display_metrics_and_live_reconnect_pending_restart_guard() {
+        // 1) Tablet large-screen config parses sw720dp & xlarge accurately
+        let tablet = parse_guest_display_metrics(
+            "Physical size: 1920x1080\n",
+            "Physical density: 240\n",
+            "en-rUS-ldltr-sw720dp-w1280dp-h672dp-xlarge-long-land-notnight-hdpi-v37\n",
+        );
+        assert_eq!(tablet.smallest_screen_width_dp, Some(720));
+        assert_eq!(tablet.screen_layout_size, "xlarge");
+        assert!(tablet.is_tablet_large_screen);
+        assert!(!tablet.has_wm_override);
+        assert!(!live_hardware_differs_from_profile(&tablet, &InstanceProfile::default()));
+
+        // 2) Live phone VM (1280x720@320dpi => sw360dp) vs saved tablet profile (1920x1080@240dpi)
+        // MUST trigger `hardware_changes_pending_restart = true` on live reconnect!
+        let phone = parse_guest_display_metrics(
+            "Physical size: 1280x720\n",
+            "Physical density: 320\n",
+            "en-rUS-ldltr-sw360dp-w640dp-h360dp-normal-long-land-notnight-xhdpi-v37\n",
+        );
+        assert_eq!(phone.smallest_screen_width_dp, Some(360));
+        assert_eq!(phone.screen_layout_size, "normal");
+        assert!(!phone.is_tablet_large_screen);
+        assert!(live_hardware_differs_from_profile(&phone, &InstanceProfile::default()));
+
+        // 3) Full reconnect flow: live VM still at 1280x720@320dpi while saved profile has 1920x1080@240dpi
+        let (dir, store) = temp_store("live-reconnect-pending");
+        let avd_id = DEFAULT_INSTANCE_ID;
+        let avd_dir = store.avd_dir(avd_id).unwrap();
+        fs::create_dir_all(&avd_dir).unwrap();
+        let mut profile = InstanceProfile::default();
+        profile.pending_wm_override_reset = true;
+        let probe = fake_bootable_probe();
+        store.ensure_avd_provisioned(&mut profile, &probe.play_images[0]).unwrap();
+
+        let lock = InstanceLock::new(
+            avd_id,
+            store.canonical_data_root().unwrap(),
+            store.canonical_avd_dir(avd_id).unwrap(),
+            7777,
+            "Tue Dec 23 12:30:00 2026".into(),
+            5620,
+        );
+        store.write_lock(&lock).unwrap();
+
+        let mock = MockRunner::new();
+        mock.procs.lock().unwrap().insert(
+            7777,
+            ProcessSnapshot {
+                pid: 7777,
+                lstart: "Tue Dec 23 12:30:00 2026".into(),
+                command: format!("/fake/emulator -avd {avd_id} -port 5620"),
+            },
+        );
+        mock.set_resp("devices -l", "List of devices attached\nemulator-5620 device model:MandroiPlayer\n");
+        mock.set_resp("-s emulator-5620 emu avd name", &format!("{avd_id}\nOK\n"));
+        mock.set_resp(
+            "-s emulator-5620 emu avd path",
+            &format!("{}\nOK\n", store.canonical_avd_dir(avd_id).unwrap().display()),
+        );
+        mock.set_resp("-s emulator-5620 shell getprop sys.boot_completed", "1\n");
+        mock.set_resp(
+            "-s emulator-5620 shell pm path android",
+            "package:/system/framework/framework-res.apk\n",
+        );
+        mock.set_resp(
+            "-s emulator-5620 shell dumpsys window",
+            "mFocusedApp=ActivityRecord{1 u0 com.example.game/.MainActivity t1}\n",
+        );
+        mock.set_resp(
+            "-s emulator-5620 shell pm path com.android.vending",
+            "package:/product/priv-app/Phonesky/Phonesky.apk\n",
+        );
+        mock.set_resp(
+            "-s emulator-5620 shell pm list packages -e com.android.vending",
+            "package:com.android.vending\n",
+        );
+        mock.set_resp(
+            "-s emulator-5620 shell pm path com.google.android.gms",
+            "package:/apex/GmsCore.apk\n",
+        );
+        mock.set_resp(
+            "-s emulator-5620 shell pm list packages -e com.google.android.gms",
+            "package:com.google.android.gms\n",
+        );
+        mock.set_resp("-s emulator-5620 shell wm size", "Physical size: 1280x720\n");
+        mock.set_resp("-s emulator-5620 shell wm density", "Physical density: 320\n");
+        mock.set_resp(
+            "-s emulator-5620 shell am get-config",
+            "en-rUS-ldltr-sw360dp-w640dp-h360dp-normal-long-land-v37\n",
+        );
+        mock.set_resp(
+            "-s emulator-5620 shell df -k /data",
+            "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/dm-5 10167132 641352 9378324 7% /data\n",
+        );
+
+        let report = bootstrap_and_open_play(
+            &mock,
+            &probe,
+            &store,
+            &profile,
+            true,
+            &fast_timeouts(),
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(report.reconnected);
+        assert!(
+            report.hardware_changes_pending_restart,
+            "live reconnect MUST report pending restart instead of falsely claiming tablet hardware active"
+        );
+        assert_eq!(report.display_metrics.smallest_screen_width_dp, Some(360));
+        assert!(!report.display_metrics.is_tablet_large_screen);
+        // Must NOT have run `wm size reset` during live reconnect!
+        let calls = mock.calls.lock().unwrap().clone();
+        assert!(
+            !calls.iter().any(|c| c.contains("wm size reset")),
+            "live reconnect must not reset wm size on running VM: {calls:?}"
         );
 
         let _ = fs::remove_dir_all(&dir);
