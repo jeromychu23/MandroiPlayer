@@ -33,10 +33,10 @@ python3 scripts/generate_third_party_notices.py --check
 # 3. 建置原生 MandroiPlayer.app、單一 MandroiPlayer.dmg 與本機版本追溯清單（輸出於 dist/）
 ./scripts/build_dmg.sh
 
-# 4. 執行驗證器自檢（含 37 項獨立負例與正例測試，涵蓋簽章/公證誠實紀錄、第三方開源聲明/7 項內嵌資源/Rust 工具鏈/Cargo.lock 漂移零執行防線、無效/空 manifest 零執行、--probe-runtime 單值鍵與元件一致性契約、掛載來源、截短授權與缺件畫面逾時）
+# 4. 執行驗證器自檢（含 40 項獨立負例與正例測試，涵蓋共用簽章／公證規格完整相等與單欄竄改零執行防線、第三方開源聲明/7 項內嵌資源/Rust 工具鏈/Cargo.lock 漂移零執行防線、無效/空 manifest 零執行、--probe-runtime 單值鍵與元件一致性契約、掛載來源、截短授權與缺件畫面逾時）
 python3 scripts/verify_dmg_bundle.py --test
 
-# 5. 嚴格兩階段驗證 DMG（hdiutil verify、掛載來源、codesign、.app/.dmg 簽章與公證核對、完整 LICENSE 與 third_party 逐檔 SHA-256 及 Cargo.lock 比對、manifest/Info.plist/執行檔 SHA-256 與 commit 核對，全通過後才執行極簡 Finder PATH 探測與缺件 GUI --screenshot 檢查）
+# 5. 嚴格兩階段驗證 DMG（hdiutil verify、掛載來源、codesign 實檔簽章核對、共用規格之 .app/.dmg 簽章與本機流程未公證宣告完整比對、完整 LICENSE 與 third_party 逐檔 SHA-256 及 Cargo.lock 比對、manifest/Info.plist/執行檔 SHA-256 與 commit 核對，全通過後才執行極簡 Finder PATH 探測與缺件 GUI --screenshot 檢查）
 python3 scripts/verify_dmg_bundle.py \
   --dmg dist/MandroiPlayer.dmg \
   --manifest dist/build-manifest.json \

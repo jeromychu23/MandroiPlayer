@@ -168,7 +168,7 @@ DMG_SIZE_BYTES="$(stat -f%z "$DMG_PATH")"
 DMG_SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
 BIN_SHA256="$(shasum -a 256 "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" | awk '{print $1}')"
 
-python3 - "$MANIFEST_PATH" "$APP_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$BUILD_CHANNEL" "$DMG_SIZE_BYTES" "$DMG_SHA256" "$BIN_SHA256" "$HAS_BUNDLED_LICENSE" "$APP_BUNDLE/Contents/Resources/third_party" <<'PY'
+python3 - "$MANIFEST_PATH" "$APP_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$BUILD_CHANNEL" "$DMG_SIZE_BYTES" "$DMG_SHA256" "$BIN_SHA256" "$HAS_BUNDLED_LICENSE" "$APP_BUNDLE/Contents/Resources/third_party" "$ROOT_DIR/scripts/signing_notarization_spec.json" <<'PY'
 import hashlib, json, sys, pathlib
 
 (
@@ -182,7 +182,13 @@ import hashlib, json, sys, pathlib
     bin_sha256,
     has_license,
     tp_dir_arg,
+    sig_spec_path_arg,
 ) = sys.argv[1:]
+
+sig_specs = json.loads(pathlib.Path(sig_spec_path_arg).read_text(encoding="utf-8"))
+if build_channel not in sig_specs:
+    raise SystemExit(f"ERROR: build_channel {build_channel!r} not defined in {sig_spec_path_arg}")
+sig_spec = sig_specs[build_channel]
 
 tp_dir = pathlib.Path(tp_dir_arg)
 tp_inv_path = tp_dir / "inventory.json"
@@ -233,12 +239,12 @@ manifest = {
         "scope_note": "Covers MandroiPlayer launcher open-source dependencies, embedded assets, and Rust toolchain notices only; excludes external local Android SDK, Android system images, and Google Play Store / GMS.",
     },
     "signing_and_notarization": {
-        "app_signature_status": "ad-hoc-signed",
-        "app_signature_detail": "MandroiPlayer.app is ad-hoc signed only (codesign --force --deep --sign -; no Apple Developer ID certificate; does not pass Gatekeeper spctl).",
-        "dmg_signature_status": "unsigned",
-        "dmg_signature_detail": "MandroiPlayer.dmg is unsigned (code object is not signed at all).",
-        "notarization_status": "not-notarized",
-        "notarization_detail": "Local development pipeline does not submit for Apple notarization and does not staple a notarization ticket.",
+        "app_signature_status": sig_spec["app_signature_status"],
+        "app_signature_detail": sig_spec["app_signature_detail"],
+        "dmg_signature_status": sig_spec["dmg_signature_status"],
+        "dmg_signature_detail": sig_spec["dmg_signature_detail"],
+        "notarization_status": sig_spec["notarization_status"],
+        "notarization_detail": sig_spec["notarization_detail"],
     },
     "local_dev_dependencies": [
         "macOS Apple Silicon (arm64) with Hypervisor.framework",
@@ -247,7 +253,7 @@ manifest = {
         "Android ARM64 Google Play system image (google_apis_playstore;arm64-v8a) - local dev environment only, not bundled",
     ],
     "local_dev_vs_public_release_difference": {
-        "local_dev_prototype": "MandroiPlayer.app is ad-hoc signed only (no Developer ID); MandroiPlayer.dmg is unsigned; both artifacts are not notarized and not stapled. Discovers local developer Android SDK without relying on shell PATH; runs dedicated isolated AVD for local end-to-end verification.",
+        "local_dev_prototype": sig_spec["local_dev_prototype"],
         "public_github_release_blockers": [
             "No publicly licensed free offline bundle containing Google Play Store / Play Services (GMS) + ARM64 Android system image (P0 remains unpassed).",
             "Apple Developer ID signing for both .app and .dmg, plus Apple notarization and ticket stapling, are not performed on local development builds.",

@@ -41,6 +41,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_REPO_LICENSE = REPO_ROOT / "LICENSE"
 DEFAULT_REPO_THIRD_PARTY = REPO_ROOT / "third_party"
 DEFAULT_CARGO_LOCK = REPO_ROOT / "Cargo.lock"
+DEFAULT_SIGNING_SPEC = REPO_ROOT / "scripts" / "signing_notarization_spec.json"
 REQUIRED_EMBEDDED_ASSETS: set[tuple[str, str]] = {
     ("epaint_default_fonts", "fonts/Hack-Regular.ttf"),
     ("epaint_default_fonts", "fonts/emoji-icon-font.ttf"),
@@ -148,28 +149,14 @@ def inspect_dmg_signature_status(dmg_path: pathlib.Path) -> tuple[str, str]:
     return "signed-other", combined
 
 
-FALSE_SIGNING_PROSE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (
-        re.compile(r"(?i)\b(?<!not\s)(?<!un)(?<!no\s)developer\s+id\s+signed\b"),
-        "affirmatively claims Developer ID signing",
-    ),
-    (
-        re.compile(r"(?i)(?<!not\s)(?<!un)(?<!no\s)\bnotarized\b"),
-        "affirmatively claims notarization without negation",
-    ),
-    (
-        re.compile(r"(?i)(?<!not\s)(?<!un)(?<!no\s)\bstapled\b"),
-        "affirmatively claims ticket stapling without negation",
-    ),
-    (
-        re.compile(r"(?i)\bdmg\b[^.\n;]{0,40}\b(?<!un)(?<!not\s)signed\b"),
-        "affirmatively claims DMG is signed",
-    ),
-    (
-        re.compile(r"(?i)\bsigned\b[^.\n;]{0,30}\.app\s*/\s*\.dmg\b"),
-        "conflates .app and .dmg signing status together",
-    ),
-]
+def load_signing_notarization_spec(
+    spec_path: pathlib.Path = DEFAULT_SIGNING_SPEC,
+) -> dict[str, dict[str, str]]:
+    """Loads the shared single-source-of-truth signing/notarization status & description spec."""
+    data = json.loads(spec_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Signing spec must be a JSON object: {spec_path}")
+    return data
 
 
 def validate_signing_and_notarization_claims(
@@ -177,8 +164,10 @@ def validate_signing_and_notarization_claims(
     app_path: pathlib.Path,
     dmg_path: pathlib.Path,
     build_channel: str,
+    spec_path: pathlib.Path = DEFAULT_SIGNING_SPEC,
 ) -> list[str]:
-    """Phase 1 validation ensuring manifest signing/notarization metadata & prose match actual files."""
+    """Phase 1 validation ensuring manifest signing/notarization statuses and descriptions
+    exactly match the shared canonical spec AND real `.app`/`.dmg` `codesign -dvv` outputs."""
     errors: list[str] = []
 
     sig_meta = manifest.get("signing_and_notarization")
@@ -206,87 +195,58 @@ def validate_signing_and_notarization_claims(
     diff_obj = manifest.get("local_dev_vs_public_release_difference")
     if not isinstance(diff_obj, dict):
         errors.append("manifest missing required object 'local_dev_vs_public_release_difference'")
-        proto_text = ""
+        proto_text: object = None
     else:
-        raw_proto = diff_obj.get("local_dev_prototype")
-        if not isinstance(raw_proto, str) or not raw_proto.strip():
+        proto_text = diff_obj.get("local_dev_prototype")
+        if "local_dev_prototype" not in diff_obj:
+            errors.append(
+                "manifest field 'local_dev_vs_public_release_difference.local_dev_prototype' is missing"
+            )
+        elif not isinstance(proto_text, str) or not proto_text.strip():
             errors.append(
                 "manifest field 'local_dev_vs_public_release_difference.local_dev_prototype' must be a non-empty string"
             )
-            proto_text = ""
-        else:
-            proto_text = raw_proto
 
     if build_channel == "local-dev-prototype":
-        app_status = sig_meta.get("app_signature_status")
-        dmg_status = sig_meta.get("dmg_signature_status")
-        notar_status = sig_meta.get("notarization_status")
+        try:
+            spec_all = load_signing_notarization_spec(spec_path)
+            expected = spec_all["local-dev-prototype"]
+        except Exception as exc:
+            errors.append(f"failed to load shared signing/notarization spec ({spec_path}): {exc}")
+            return errors
 
-        if isinstance(app_status, str) and app_status != "ad-hoc-signed":
+        # Exact equality check for all 3 status fields + all 3 detail fields against shared spec
+        for key in required_sig_fields:
+            val = sig_meta.get(key)
+            exp_val = expected[key]
+            if isinstance(val, str) and val.strip() and val != exp_val:
+                errors.append(
+                    f"manifest field 'signing_and_notarization.{key}' does not match canonical "
+                    f"local-dev-prototype spec: expected {exp_val!r}, got {val!r}"
+                )
+
+        # Exact equality check for local_dev_vs_public_release_difference.local_dev_prototype
+        exp_proto = expected["local_dev_prototype"]
+        if isinstance(proto_text, str) and proto_text.strip() and proto_text != exp_proto:
             errors.append(
-                f"manifest field 'signing_and_notarization.app_signature_status' mismatch for local-dev-prototype: "
-                f"expected 'ad-hoc-signed', got {app_status!r}"
-            )
-        if isinstance(dmg_status, str) and dmg_status != "unsigned":
-            errors.append(
-                f"manifest field 'signing_and_notarization.dmg_signature_status' mismatch for local-dev-prototype: "
-                f"expected 'unsigned', got {dmg_status!r}"
-            )
-        if isinstance(notar_status, str) and notar_status != "not-notarized":
-            errors.append(
-                f"manifest field 'signing_and_notarization.notarization_status' mismatch for local-dev-prototype: "
-                f"expected 'not-notarized', got {notar_status!r}"
+                "manifest field 'local_dev_vs_public_release_difference.local_dev_prototype' "
+                f"does not match canonical local-dev-prototype spec: expected {exp_proto!r}, got {proto_text!r}"
             )
 
-        # Verify actual mounted .app and actual .dmg signature states match manifest!
+        # Independent real-file codesign checks on mounted .app and actual .dmg (never weakened!)
         if app_path.is_dir():
             actual_app_sig, app_sig_detail = inspect_app_signature_status(app_path)
-            if actual_app_sig != "ad-hoc-signed":
+            if actual_app_sig != expected["app_signature_status"]:
                 errors.append(
-                    f"actual mounted .app signature mismatch: expected 'ad-hoc-signed', got {actual_app_sig!r} ({app_sig_detail})"
+                    f"actual mounted .app signature mismatch: expected {expected['app_signature_status']!r}, "
+                    f"got {actual_app_sig!r} ({app_sig_detail})"
                 )
         if dmg_path.is_file():
             actual_dmg_sig, dmg_sig_detail = inspect_dmg_signature_status(dmg_path)
-            if actual_dmg_sig != "unsigned":
+            if actual_dmg_sig != expected["dmg_signature_status"]:
                 errors.append(
-                    f"actual .dmg signature mismatch: manifest claims 'unsigned' but actual DMG is {actual_dmg_sig!r} ({dmg_sig_detail})"
-                )
-
-        # Scan prose fields for any false signing/notarization claims (including local_dev_prototype!)
-        prose_targets = [
-            ("local_dev_vs_public_release_difference.local_dev_prototype", proto_text),
-            ("signing_and_notarization.app_signature_detail", str(sig_meta.get("app_signature_detail", ""))),
-            ("signing_and_notarization.dmg_signature_detail", str(sig_meta.get("dmg_signature_detail", ""))),
-            ("signing_and_notarization.notarization_detail", str(sig_meta.get("notarization_detail", ""))),
-        ]
-        for field_label, text in prose_targets:
-            if not text:
-                continue
-            for pat, reason in FALSE_SIGNING_PROSE_PATTERNS:
-                if pat.search(text):
-                    errors.append(
-                        f"manifest field '{field_label}' contains false signing/notarization claim ({reason}): {text!r}"
-                    )
-
-        # Require local_dev_prototype prose to honestly state all three facts
-        if proto_text:
-            low = proto_text.lower()
-            if "ad-hoc" not in low:
-                errors.append(
-                    "manifest field 'local_dev_vs_public_release_difference.local_dev_prototype' must honestly state .app is ad-hoc signed"
-                )
-            if "unsigned" not in low and "未簽章" not in proto_text:
-                errors.append(
-                    "manifest field 'local_dev_vs_public_release_difference.local_dev_prototype' must honestly state .dmg is unsigned"
-                )
-            if (
-                "not notarized" not in low
-                and "neither artifact is notarized" not in low
-                and "unnotarized" not in low
-                and "未公證" not in proto_text
-            ):
-                errors.append(
-                    "manifest field 'local_dev_vs_public_release_difference.local_dev_prototype' must honestly state artifacts are not notarized"
+                    f"actual .dmg signature mismatch: manifest claims {expected['dmg_signature_status']!r} "
+                    f"but actual DMG is {actual_dmg_sig!r} ({dmg_sig_detail})"
                 )
 
     return errors
@@ -1573,6 +1533,7 @@ exit 0
         }
 
     def _write_manifest(self, **overrides: object) -> None:
+        sig_spec = load_signing_notarization_spec()["local-dev-prototype"]
         data = {
             "app_name": "MandroiPlayer",
             "app_version": "0.1.0",
@@ -1591,16 +1552,16 @@ exit 0
             },
             "third_party": self._build_third_party_manifest_block(),
             "signing_and_notarization": {
-                "app_signature_status": "ad-hoc-signed",
-                "app_signature_detail": "MandroiPlayer.app is ad-hoc signed only (no Developer ID certificate; does not pass Gatekeeper spctl).",
-                "dmg_signature_status": "unsigned",
-                "dmg_signature_detail": "MandroiPlayer.dmg is unsigned (code object is not signed at all).",
-                "notarization_status": "not-notarized",
-                "notarization_detail": "Local development pipeline does not submit for Apple notarization and does not staple a ticket.",
+                "app_signature_status": sig_spec["app_signature_status"],
+                "app_signature_detail": sig_spec["app_signature_detail"],
+                "dmg_signature_status": sig_spec["dmg_signature_status"],
+                "dmg_signature_detail": sig_spec["dmg_signature_detail"],
+                "notarization_status": sig_spec["notarization_status"],
+                "notarization_detail": sig_spec["notarization_detail"],
             },
             "local_dev_dependencies": [],
             "local_dev_vs_public_release_difference": {
-                "local_dev_prototype": "MandroiPlayer.app is ad-hoc signed only (no Developer ID); MandroiPlayer.dmg is unsigned; both artifacts are not notarized and not stapled.",
+                "local_dev_prototype": sig_spec["local_dev_prototype"],
                 "public_github_release_blockers": [
                     "P0 remains unpassed.",
                 ],
@@ -1848,6 +1809,38 @@ exit 0
         )
         errs = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad))
         self.assertTrue(any("local_dev_prototype" in e for e in errs), errs)
+
+    def test_negative_tampered_notarization_detail_single_field_zero_exec(self) -> None:
+        # Only tamper notarization_detail while keeping all *_status fields and all other files valid
+        bad = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        bad["signing_and_notarization"]["notarization_detail"] = "Apple notarization was successful."
+        errs = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad))
+        self.assertTrue(
+            any("signing_and_notarization.notarization_detail" in e for e in errs),
+            errs,
+        )
+
+    def test_negative_tampered_app_signature_detail_single_field_zero_exec(self) -> None:
+        # Only tamper app_signature_detail while keeping all *_status fields and all other files valid
+        bad = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        bad["signing_and_notarization"]["app_signature_detail"] = "The application is unsigned."
+        errs = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad))
+        self.assertTrue(
+            any("signing_and_notarization.app_signature_detail" in e for e in errs),
+            errs,
+        )
+
+    def test_negative_tampered_dmg_signature_detail_single_field_zero_exec(self) -> None:
+        # Only tamper dmg_signature_detail while keeping all *_status fields and all other files valid
+        bad = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        bad["signing_and_notarization"]["dmg_signature_detail"] = (
+            "The disk image carries a valid Developer ID signature."
+        )
+        errs = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad))
+        self.assertTrue(
+            any("signing_and_notarization.dmg_signature_detail" in e for e in errs),
+            errs,
+        )
 
     def test_negative_actual_dmg_signature_mismatch_zero_exec(self) -> None:
         with (

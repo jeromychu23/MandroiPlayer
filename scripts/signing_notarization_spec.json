@@ -1,0 +1,11 @@
+{
+  "local-dev-prototype": {
+    "app_signature_status": "ad-hoc-signed",
+    "app_signature_detail": "MandroiPlayer.app is ad-hoc signed only (codesign --force --deep --sign -; no Apple Developer ID certificate; does not pass Gatekeeper spctl).",
+    "dmg_signature_status": "unsigned",
+    "dmg_signature_detail": "MandroiPlayer.dmg is unsigned (code object is not signed at all).",
+    "notarization_status": "not-notarized",
+    "notarization_detail": "Local development build pipeline declaration: scripts/build_dmg.sh does not submit artifacts to Apple notarization and does not staple a notarization ticket.",
+    "local_dev_prototype": "MandroiPlayer.app is ad-hoc signed only (no Developer ID); MandroiPlayer.dmg is unsigned; local build pipeline does not submit for Apple notarization and does not staple a ticket. Discovers local developer Android SDK without relying on shell PATH; runs dedicated isolated AVD for local end-to-end verification."
+  }
+}
