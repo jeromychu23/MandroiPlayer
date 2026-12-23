@@ -4514,4 +4514,120 @@ while left and time.monotonic()<end:
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    // ========================================================================
+    // Round-4 Defensive Non-Flock Active Lock Replacement Regression Tests
+    // ========================================================================
+
+    fn run_active_replacement_case(online: bool) {
+        let label = if online { "r4-active-replace-online" } else { "r4-active-replace-offline" };
+        let (dir, store) = temp_store(label);
+        let mock = MockRunner::new();
+        let _lock_a = setup_live_instance(&store, &mock, 111, 5622);
+        let avd = store.avd_dir(DEFAULT_INSTANCE_ID).unwrap();
+        let userdata = avd.join("userdata-qemu.img");
+        fs::write(&userdata, b"keep-b-userdata").unwrap();
+        let qemu_lock = avd.join("hardware-qemu.ini.lock");
+
+        let store_clone = store.clone();
+        let mock_clone = mock.clone();
+        let qemu_clone = qemu_lock.clone();
+        mock.set_on_inspect_hook(move |pid| {
+            assert_eq!(pid, 111);
+            // Verify safe_recover already holds the flock operation mutex
+            assert!(
+                OperationMutexGuard::try_acquire(&store_clone, DEFAULT_INSTANCE_ID, "start")
+                    .is_err()
+            );
+            // Return instance A's live snapshot while an external non-flock writer replaces disk lock with live B (PID 222)
+            let snap_a = mock_clone.procs.lock().unwrap().remove(&111).unwrap();
+            mock_clone.push_inspect_override(ProcessQuery::Found(snap_a));
+            mock_clone.responses.lock().unwrap().clear();
+            let _lock_b = setup_live_instance(&store_clone, &mock_clone, 222, 5620);
+            if online {
+                mock_clone.set_resp("-s emulator-5620 emu kill", "OK");
+            } else {
+                mock_clone.responses.lock().unwrap().clear();
+                mock_clone.set_resp("devices -l", "List of devices attached\nemulator-5620 offline");
+            }
+            fs::write(&qemu_clone, "live-222").unwrap();
+        });
+
+        let err = safe_recover(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "LOCK_GENERATION_CHANGED", "{err}");
+        assert_eq!(
+            mock.recorded_calls()
+                .iter()
+                .filter(|c| c.contains("KILL_PID") || c.contains("emu kill"))
+                .count(),
+            0,
+            "must NOT send KILL_PID or emu kill to replacement instance B: {:?}",
+            mock.recorded_calls()
+        );
+        assert!(mock.has_proc(222), "replacement instance B (PID 222) must remain alive");
+        assert_eq!(
+            store.read_lock(DEFAULT_INSTANCE_ID).unwrap().map(|l| l.pid),
+            Some(222),
+            "instance B runtime.lock must remain intact"
+        );
+        assert!(qemu_lock.exists(), "instance B QEMU lock must remain intact");
+        assert_eq!(fs::read(&userdata).unwrap(), b"keep-b-userdata");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regression_r4_active_replacement_offline_aborts_before_kill_and_preserves_new_instance() {
+        run_active_replacement_case(false);
+    }
+
+    #[test]
+    fn regression_r4_active_replacement_online_aborts_before_emu_kill_and_preserves_new_instance() {
+        run_active_replacement_case(true);
+    }
+
+    #[test]
+    fn regression_r4_active_recover_same_generation_shuts_down_cleanly_and_preserves_userdata() {
+        let (dir, store) = temp_store("r4-active-recover-same-gen");
+        let mock = MockRunner::new();
+        let _lock = setup_live_instance(&store, &mock, 222, 5620);
+        mock.set_resp("-s emulator-5620 emu kill", "OK");
+        let avd = store.avd_dir(DEFAULT_INSTANCE_ID).unwrap();
+        let qemu_lock = avd.join("hardware-qemu.ini.lock");
+        let userdata = avd.join("userdata-qemu.img");
+        fs::write(&qemu_lock, "live").unwrap();
+        fs::write(&userdata, b"my-data").unwrap();
+
+        let msg = safe_recover(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap();
+        assert!(msg.contains("已驗證身分並安全關閉"), "{msg}");
+        assert_eq!(
+            mock.recorded_calls()
+                .iter()
+                .filter(|c| c.contains("emu kill"))
+                .count(),
+            1
+        );
+        assert!(!mock.has_proc(222));
+        assert!(store.read_lock(DEFAULT_INSTANCE_ID).unwrap().is_none());
+        assert!(!qemu_lock.exists());
+        assert_eq!(fs::read(&userdata).unwrap(), b"my-data");
+        // Verify flock mutex was cleanly released
+        assert!(OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "start").is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
