@@ -57,8 +57,98 @@ PROBE_HEADER_RE = re.compile(
 )
 SHA1_40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_64_RE = re.compile(r"^[0-9a-f]{64}$")
-ALLOWED_BUILD_CHANNELS = {"local-dev-prototype", "public-release"}
-ALLOWED_RUNTIME_ORIGINS = {"Bundled", "LocalDevEnvironment", "Missing"}
+ALLOWED_BUILD_CHANNELS = {"local-dev-prototype", "local-standalone-offline", "public-release"}
+ALLOWED_RUNTIME_ORIGINS = {"Bundled", "ManagedRuntime", "LocalDevEnvironment", "Missing"}
+STANDALONE_FORBIDDEN_PRIVATE_NAMES = {
+    "adbkey",
+    "adbkey.pub",
+    "userdata-qemu.img",
+    "userdata-qemu.img.qcow2",
+    "emulator-user.ini",
+    "analytics.settings",
+    "hardware-qemu.ini",
+}
+
+
+def verify_standalone_runtime_static(
+    app_path: pathlib.Path,
+    plist: dict[str, object],
+    manifest: dict[str, object],
+) -> list[str]:
+    """Phase 1 zero-execution audit for `local-standalone-offline` bundles."""
+    errors: list[str] = []
+    if plist.get("MandroiPlayerRuntimeMode") != "bundled-standalone":
+        errors.append(
+            f"standalone Info.plist missing MandroiPlayerRuntimeMode='bundled-standalone' "
+            f"(got {plist.get('MandroiPlayerRuntimeMode')!r})"
+        )
+
+    rt_dir = app_path / "Contents" / "Resources" / "runtime"
+    if not rt_dir.is_dir():
+        errors.append(f"standalone runtime directory missing: {rt_dir}")
+        return errors
+
+    if not (rt_dir / ".standalone-runtime").is_file():
+        errors.append("standalone runtime missing .standalone-runtime marker file")
+
+    adb = rt_dir / "platform-tools" / "adb"
+    emu = rt_dir / "emulator" / "emulator"
+    if not adb.is_file() or not os.access(adb, os.X_OK):
+        errors.append(f"standalone runtime missing executable platform-tools/adb: {adb}")
+    if not emu.is_file() or not os.access(emu, os.X_OK):
+        errors.append(f"standalone runtime missing executable emulator/emulator: {emu}")
+
+    # Verify at least one ARM64 Google Play system image is bundled
+    sysimg_root = rt_dir / "system-images"
+    valid_play_imgs = []
+    if sysimg_root.is_dir():
+        for api_dir in sorted(sysimg_root.iterdir()):
+            img = api_dir / "google_apis_playstore" / "arm64-v8a"
+            if (
+                (img / "system.img").is_file()
+                and (img / "kernel-ranchu").is_file()
+                and (img / "ramdisk.img").is_file()
+            ):
+                valid_play_imgs.append(api_dir.name)
+    if not valid_play_imgs:
+        errors.append("standalone runtime missing complete ARM64 google_apis_playstore system image")
+
+    # Zero symlinks & zero private files inside bundled runtime
+    for p in rt_dir.rglob("*"):
+        rel = p.relative_to(rt_dir).as_posix()
+        if p.is_symlink():
+            errors.append(f"standalone runtime contains forbidden symlink: {rel}")
+        if (
+            p.name in STANDALONE_FORBIDDEN_PRIVATE_NAMES
+            or p.name.endswith(".avd")
+            or p.name.endswith(".lock")
+        ):
+            errors.append(f"standalone runtime contains forbidden private/state file: {rel}")
+
+    # Verify real Mach-O qemu-system-aarch64 retains com.apple.security.hypervisor entitlement
+    qemu_bin = rt_dir / "emulator" / "qemu" / "darwin-aarch64" / "qemu-system-aarch64"
+    if qemu_bin.is_file():
+        magic = qemu_bin.read_bytes()[:4]
+        if magic in {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}:
+            ent = subprocess.run(
+                ["codesign", "-d", "--entitlements", "-", str(qemu_bin)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            combined = (ent.stdout or "") + "\n" + (ent.stderr or "")
+            if ent.returncode != 0 or "com.apple.security.hypervisor" not in combined:
+                errors.append(
+                    "standalone qemu-system-aarch64 missing com.apple.security.hypervisor entitlement"
+                )
+
+    sr = manifest.get("standalone_runtime")
+    if not isinstance(sr, dict) or sr.get("runtime_mode") != "bundled-standalone":
+        errors.append("standalone manifest missing standalone_runtime.runtime_mode='bundled-standalone'")
+    elif sr.get("no_external_fallback") is not True:
+        errors.append("standalone manifest must declare standalone_runtime.no_external_fallback=true")
+
+    return errors
 
 
 def current_repo_head() -> str | None:
@@ -743,6 +833,9 @@ def verify_static_phase(
         )
     )
 
+    if man_channel == "local-standalone-offline":
+        errors.extend(verify_standalone_runtime_static(app_path=app_path, plist=plist, manifest=manifest))
+
     sig_meta = manifest.get("signing_and_notarization") if isinstance(manifest.get("signing_and_notarization"), dict) else {}
     tp_meta = manifest.get("third_party") if isinstance(manifest.get("third_party"), dict) else {}
     parsed_meta = {
@@ -1082,19 +1175,40 @@ def verify_runtime_execution_phase(
                     f"CLI --version field 'build_channel' mismatch: cli={cli_channel!r}, expected={expected_meta['build_channel']!r}"
                 )
 
-    probe = subprocess.run(
-        [str(exe), "--probe-runtime"],
-        env=minimal_env,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
+    is_standalone = expected_meta.get("build_channel") == "local-standalone-offline"
+    with tempfile.TemporaryDirectory(prefix="mandroiplayer-probe-home-") as empty_home_str:
+        probe_env = (
+            {
+                "HOME": empty_home_str,
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            }
+            if is_standalone
+            else minimal_env
+        )
+        probe = subprocess.run(
+            [str(exe), "--probe-runtime"],
+            env=probe_env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
     errors.extend(
         validate_probe_runtime_output(
             probe.returncode, probe.stdout, probe.stderr, expected_meta, summary_out=summary_out
         )
     )
+    if is_standalone and summary_out is not None:
+        if summary_out.get("runtime_origin") != "Bundled":
+            errors.append(
+                f"standalone --probe-runtime under empty HOME must report runtime_origin=Bundled, "
+                f"got {summary_out.get('runtime_origin')!r}"
+            )
+        if summary_out.get("bootable") != "true":
+            errors.append(
+                f"standalone --probe-runtime under empty HOME must report bootable=true, "
+                f"got {summary_out.get('bootable')!r}"
+            )
 
     if check_missing_runtime_gui:
         errors.extend(
