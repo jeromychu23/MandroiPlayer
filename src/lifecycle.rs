@@ -1559,7 +1559,7 @@ pub fn safe_shutdown(
         }
     })?;
 
-    safe_shutdown_locked(runner, probe, store, avd_id, timeouts, &op_guard)
+    safe_shutdown_locked(runner, probe, store, avd_id, timeouts, &op_guard, None)
 }
 
 fn safe_shutdown_locked(
@@ -1569,7 +1569,12 @@ fn safe_shutdown_locked(
     avd_id: &str,
     timeouts: &LifecycleTimeouts,
     _op_guard: &OperationMutexGuard,
+    expected_generation: Option<&InstanceLock>,
 ) -> Result<String, LifecycleError> {
+    if let Some(expected) = expected_generation {
+        verify_lock_generation_unchanged(store, avd_id, Some(expected), BootStage::Stopping)?;
+    }
+
     let lock = match store.read_lock(avd_id) {
         Ok(Some(l)) => l,
         Ok(None) => return Ok("目前沒有執行中的受管隔離裝置。".into()),
@@ -1583,6 +1588,23 @@ fn safe_shutdown_locked(
             })
         }
     };
+    if let Some(expected) = expected_generation {
+        if lock.instance_uid != expected.instance_uid
+            || lock.pid != expected.pid
+            || lock.process_lstart != expected.process_lstart
+        {
+            return Err(LifecycleError {
+                stage: BootStage::Stopping,
+                code: "LOCK_GENERATION_CHANGED",
+                message: format!(
+                    "關機前偵測到鎖檔世代已變更（預期 UID={} / PID={}，實際 UID={} / PID={}），已中止停機以保護新實例。",
+                    expected.instance_uid, expected.pid, lock.instance_uid, lock.pid
+                ),
+                remediation: "新實例已接管本隔離目錄，其程序、管理鎖與 QEMU 鎖均完整保留。".into(),
+                vm_still_running: true,
+            });
+        }
+    }
 
     // Step 1: Verify OS process identity BEFORE any kill attempt.
     // Strictly distinguish `ConfirmedDead` from `QueryUnavailable`, `PidReused`, and `IdentityMismatch`!
@@ -1636,6 +1658,7 @@ fn safe_shutdown_locked(
 
     match verify_managed_instance_identity(runner, adb, store, &lock, timeouts.command_timeout) {
         Ok(()) => {
+            verify_lock_generation_unchanged(store, avd_id, Some(&lock), BootStage::Stopping)?;
             // Re-verify OS process identity immediately before issuing `emu kill`
             match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
                 ProcessIdentityStatus::AliveVerified(_) => {
@@ -1676,6 +1699,7 @@ fn safe_shutdown_locked(
         // ONLY genuine ADB offline (`TARGET_NOT_ONLINE`, after `adb devices -l` succeeded cleanly)
         // may fall back to SIGTERM, and ONLY after freshly re-verifying full OS process identity!
         Err(err) if err.code == "TARGET_NOT_ONLINE" => {
+            verify_lock_generation_unchanged(store, avd_id, Some(&lock), BootStage::Stopping)?;
             match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
                 ProcessIdentityStatus::AliveVerified(_) => {
                     runner.kill_pid(lock.pid);
@@ -1875,9 +1899,18 @@ pub fn safe_recover(
     })?;
 
     match store.inspect_lock(avd_id, |pid| runner.inspect_process(pid)) {
-        LockInspection::ActiveManaged(_) => {
-            // Stay inside the SAME held `op_guard` — never drop mutex between inspect and shutdown!
-            safe_shutdown_locked(runner, probe, store, avd_id, timeouts, &op_guard)
+        LockInspection::ActiveManaged(expected_lock) => {
+            // Stay inside the SAME held `op_guard` AND pass the original lock generation so any
+            // out-of-band lock replacement aborts BEFORE `emu kill` / `KILL_PID`!
+            safe_shutdown_locked(
+                runner,
+                probe,
+                store,
+                avd_id,
+                timeouts,
+                &op_guard,
+                Some(&expected_lock),
+            )
         }
         LockInspection::UnreadableOrCorrupt(reason) => Err(LifecycleError {
             stage: BootStage::Preflight,
