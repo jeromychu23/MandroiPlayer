@@ -2116,6 +2116,29 @@ exit 0
             errs,
         )
 
+    def test_negative_third_party_wrong_target_triple_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            inv["target_triple"] = "x86_64-apple-darwin"
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(any("'target_triple'" in e for e in errs), errs)
+
+    def test_negative_third_party_wrong_rust_toolchain_target_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            inv["rust_toolchain"]["target"] = "x86_64-apple-darwin"
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(any("'rust_toolchain.target'" in e for e in errs), errs)
+
+    def test_negative_third_party_both_targets_wrong_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            inv["target_triple"] = "x86_64-apple-darwin"
+            inv["rust_toolchain"]["target"] = "x86_64-apple-darwin"
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(any("'target_triple'" in e for e in errs), errs)
+        self.assertTrue(any("'rust_toolchain.target'" in e for e in errs), errs)
+
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Strict two-phase verifier for MandroiPlayer.app & .dmg.")

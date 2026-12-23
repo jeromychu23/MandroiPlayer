@@ -806,6 +806,12 @@ def verify_third_party_directory(
     if not isinstance(inv, dict):
         return ["third_party/inventory.json must be a JSON object"]
 
+    # Independently verify top-level target_triple against authoritative TARGET_TRIPLE
+    if inv.get("target_triple") != TARGET_TRIPLE:
+        errors.append(
+            f"inventory.json field 'target_triple' mismatch: got {inv.get('target_triple')!r}, expected {TARGET_TRIPLE!r}"
+        )
+
     # 1. Load Cargo.lock (mandatory) and optionally cargo tree + cargo metadata
     if not cargo_lock_path.is_file():
         return [f"Cargo.lock missing for authoritative reconciliation: {cargo_lock_path}"]
@@ -1137,6 +1143,10 @@ def verify_third_party_directory(
     if not isinstance(tc, dict) or len(tc) == 0:
         errors.append("inventory.json missing 'rust_toolchain' notice object")
     else:
+        if tc.get("target") != TARGET_TRIPLE:
+            errors.append(
+                f"inventory.json field 'rust_toolchain.target' mismatch: got {tc.get('target')!r}, expected {TARGET_TRIPLE!r}"
+            )
         if tc.get("linked_rlibs") != pinned["rust_toolchain_rlibs"]:
             errors.append(
                 f"rust_toolchain.linked_rlibs mismatch: got {tc.get('linked_rlibs')!r}, pinned={pinned['rust_toolchain_rlibs']!r}"
@@ -1426,6 +1436,29 @@ class ThirdPartyNoticesGeneratorTests(unittest.TestCase):
             any("vertex.glsl" in e and "embedded_copyright_notice" in e for e in errs),
             errs,
         )
+
+    def test_negative_wrong_top_level_target_triple_rejected(self) -> None:
+        inv = json.loads((self.copy_dir / "inventory.json").read_text(encoding="utf-8"))
+        inv["target_triple"] = "x86_64-apple-darwin"
+        self._sync_md_and_files(inv)
+        errs = verify_third_party_directory(self.copy_dir, REPO_ROOT)
+        self.assertTrue(any("'target_triple'" in e for e in errs), errs)
+
+    def test_negative_wrong_rust_toolchain_target_rejected(self) -> None:
+        inv = json.loads((self.copy_dir / "inventory.json").read_text(encoding="utf-8"))
+        inv["rust_toolchain"]["target"] = "x86_64-apple-darwin"
+        self._sync_md_and_files(inv)
+        errs = verify_third_party_directory(self.copy_dir, REPO_ROOT)
+        self.assertTrue(any("'rust_toolchain.target'" in e for e in errs), errs)
+
+    def test_negative_both_target_triple_and_toolchain_target_wrong_rejected(self) -> None:
+        inv = json.loads((self.copy_dir / "inventory.json").read_text(encoding="utf-8"))
+        inv["target_triple"] = "x86_64-apple-darwin"
+        inv["rust_toolchain"]["target"] = "x86_64-apple-darwin"
+        self._sync_md_and_files(inv)
+        errs = verify_third_party_directory(self.copy_dir, REPO_ROOT)
+        self.assertTrue(any("'target_triple'" in e for e in errs), errs)
+        self.assertTrue(any("'rust_toolchain.target'" in e for e in errs), errs)
 
 
 def main(argv: list[str]) -> int:
