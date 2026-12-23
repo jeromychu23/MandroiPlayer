@@ -1082,6 +1082,7 @@ impl IsolatedStore {
     pub fn migrate_to_tablet_profile<F>(
         &self,
         avd_id: &str,
+        clear_wm_overrides: bool,
         inspect_process: F,
     ) -> Result<TabletMigrationResult, String>
     where
@@ -1156,7 +1157,8 @@ impl IsolatedStore {
         profile.width = TABLET_DEFAULT_WIDTH;
         profile.height = TABLET_DEFAULT_HEIGHT;
         profile.dpi = TABLET_DEFAULT_DPI;
-        profile.pending_wm_override_reset = true;
+        // NEVER auto-reset user's custom `wm size`/`wm density` overrides unless explicitly requested!
+        profile.pending_wm_override_reset = clear_wm_overrides;
         self.save_profile(&profile)?;
 
         // Also update existing config.ini display/tablet keys while preserving pinned image & disk size!
@@ -2108,7 +2110,7 @@ mod tests {
         fs::write(&userdata, b"LEGACY_PHONE_USERDATA_INTACT").unwrap();
 
         let res = store
-            .migrate_to_tablet_profile(avd_id, |_| ProcessQuery::ConfirmedDead)
+            .migrate_to_tablet_profile(avd_id, false, |_| ProcessQuery::ConfirmedDead)
             .unwrap();
         assert_eq!((res.previous_width, res.previous_height, res.previous_dpi), (1280, 720, 320));
         assert_eq!((res.new_width, res.new_height, res.new_dpi), (1920, 1080, 240));
@@ -2118,7 +2120,8 @@ mod tests {
 
         let migrated = store.load_profile_for(avd_id).unwrap();
         assert_eq!((migrated.width, migrated.height, migrated.dpi), (1920, 1080, 240));
-        assert!(migrated.pending_wm_override_reset);
+        // Default migration MUST NOT auto-reset user custom wm overrides!
+        assert!(!migrated.pending_wm_override_reset);
         assert_eq!(migrated.pinned_sysdir.as_deref(), Some(img.rel_sysdir.as_str()));
         assert_eq!(fs::read(&userdata).unwrap(), b"LEGACY_PHONE_USERDATA_INTACT");
         let cfg = fs::read_to_string(avd_dir.join("config.ini")).unwrap();

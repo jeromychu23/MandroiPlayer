@@ -8,6 +8,7 @@
 
 #[allow(dead_code)]
 mod engine;
+mod ime;
 mod instance;
 mod lifecycle;
 mod runtime;
@@ -15,14 +16,16 @@ mod setup;
 mod storage;
 
 use eframe::egui::*;
+use ime::{GuestImeAction, HostImeEvent, ImeSessionStateMachine};
 use instance::{
     DisplayPreset, InstanceLock, InstanceProfile, IsolatedStore, ProvisionOutcome, DISPLAY_PRESETS,
 };
 use lifecycle::{
-    apply_managed_display, bootstrap_and_open_play, install_managed_apk,
-    open_play_store_and_verify, probe_live_instance_state, reset_managed_display, safe_recover,
-    safe_shutdown, send_managed_key, toggle_managed_fullscreen, BootStage, LifecycleTimeouts,
-    LiveInstanceState, ReadyReport, ScopedSystemRunner,
+    apply_managed_display, bootstrap_and_open_play, deliver_managed_ime_action,
+    ensure_managed_ime_ready, install_managed_apk, open_play_store_and_verify,
+    probe_live_instance_state, reset_managed_display, safe_recover, safe_shutdown,
+    send_managed_key, toggle_managed_fullscreen, BootStage, LifecycleTimeouts, LiveInstanceState,
+    ReadyReport, ScopedSystemRunner,
 };
 use runtime::{DiagnosticSeverity, RuntimeMode, RuntimeOrigin, RuntimeProbe};
 use setup::{
@@ -159,6 +162,10 @@ struct MandroiPlayerApp {
     storage_target_gib: u32,
     host_free_bytes: Option<u64>,
     avd_sparse_bytes: u64,
+    // Transitional in-app macOS Zhuyin IME bridge (zero clipboard, zero global hook, zero text logs)
+    ime_sm: ImeSessionStateMachine,
+    ime_bridge_active: bool,
+    ime_draft_input: String,
     progress: Arc<Mutex<LiveProgress>>,
     job: Option<thread::JoinHandle<JobOutcome>>,
     shot: Option<String>,
@@ -219,6 +226,9 @@ impl MandroiPlayerApp {
             storage_target_gib,
             host_free_bytes,
             avd_sparse_bytes,
+            ime_sm: ImeSessionStateMachine::default(),
+            ime_bridge_active: false,
+            ime_draft_input: String::new(),
             progress: Arc::new(Mutex::new(LiveProgress {
                 stage: BootStage::Stopped,
                 detail: String::new(),
@@ -647,7 +657,7 @@ impl MandroiPlayerApp {
             return;
         };
         let avd_id = self.profile.id.clone();
-        match store.migrate_to_tablet_profile(&avd_id, instance::inspect_system_process) {
+        match store.migrate_to_tablet_profile(&avd_id, false, instance::inspect_system_process) {
             Ok(res) => {
                 if let Ok(p) = store.load_profile_for(&avd_id) {
                     self.custom_width = p.width;
@@ -656,7 +666,7 @@ impl MandroiPlayerApp {
                 }
                 self.error_msg = None;
                 self.status_msg = format!(
-                    "已為 {} 套用可回復平板大螢幕設定（{}×{} @ {} DPI → {}×{} @ {} DPI，預期 sw{}dp >= 600dp）；既有 userdata-qemu.img 完整保留，下次冷開時自動套用並清除舊顯示覆寫。",
+                    "已為 {} 套用可回復平板大螢幕設定（{}×{} @ {} DPI → {}×{} @ {} DPI，預期 sw{}dp >= 600dp）；既有 userdata-qemu.img 與既有自訂 wm 覆寫均完整保留，下次冷開時生效。",
                     res.avd_id,
                     res.previous_width,
                     res.previous_height,
@@ -669,6 +679,55 @@ impl MandroiPlayerApp {
             }
             Err(e) => self.error_msg = Some(e),
         }
+    }
+
+    fn resolve_ime_apk_path() -> PathBuf {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(macos_dir) = exe.parent() {
+                if macos_dir.file_name().and_then(|s| s.to_str()) == Some("MacOS") {
+                    if let Some(contents_dir) = macos_dir.parent() {
+                        let bundled = contents_dir.join("Resources/mandroi-ime.apk");
+                        if bundled.is_file() {
+                            return bundled;
+                        }
+                    }
+                }
+            }
+        }
+        PathBuf::from("dist/mandroi-ime.apk")
+    }
+
+    fn start_enable_managed_ime(&mut self) {
+        let apk = Self::resolve_ime_apk_path();
+        self.run_verified_action(
+            "正在驗證四維身分並啟用受管 Android 中文輸入橋接…",
+            move |runner, adb, store, lock| {
+                ensure_managed_ime_ready(
+                    runner,
+                    &adb,
+                    &store,
+                    &lock,
+                    &apk,
+                    Duration::from_secs(30),
+                )
+            },
+        );
+    }
+
+    fn start_deliver_ime_action(&mut self, action: GuestImeAction) {
+        self.run_verified_action(
+            "正在透過受管 Android InputConnection 送出輸入…",
+            move |runner, adb, store, lock| {
+                deliver_managed_ime_action(
+                    runner,
+                    &adb,
+                    &store,
+                    &lock,
+                    &action,
+                    LifecycleTimeouts::default().command_timeout,
+                )
+            },
+        );
     }
 
     fn revert_tablet_migration(&mut self) {
@@ -1450,6 +1509,110 @@ impl eframe::App for MandroiPlayerApp {
                                             self.start_toggle_fullscreen();
                                         }
                                     });
+
+                                    ui.separator();
+                                    ui.label(
+                                        RichText::new(
+                                            "Mac 內建注音／繁體中文輸入橋接（過渡狀態 Transitional）",
+                                        )
+                                        .color(MINT)
+                                        .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(
+                                            "過渡說明：目前外部 Android Emulator Qt 視窗不直接接收 macOS 注音組字，因此先提供 MandroiPlayer 內建過渡輸入列接收 macOS 原生注音 preedit／選字確定，僅將確定後之 UTF-8 透過四維驗證之原創 MIT Android InputMethodService（InputConnection.commitText）送入焦點欄位。零剪貼簿、零全域鍵盤監聽、零輸入內容日誌。",
+                                        )
+                                        .size(11.5)
+                                        .color(SUBTLE),
+                                    );
+                                    let mut pending_ime_action: Option<GuestImeAction> = None;
+                                    let window_focused = ctx.input(|i| i.focused);
+                                    if !window_focused && self.ime_sm.is_window_focused() {
+                                        let _ = self.ime_sm.handle_event(HostImeEvent::WindowBlur);
+                                    } else if window_focused && !self.ime_sm.is_window_focused() {
+                                        let _ = self.ime_sm.handle_event(HostImeEvent::WindowFocus);
+                                    }
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.button("啟用受管 Android 中文輸入橋接").clicked() {
+                                            self.start_enable_managed_ime();
+                                        }
+                                        let resp = ui.add(
+                                            TextEdit::singleline(&mut self.ime_draft_input)
+                                                .hint_text("在此以 macOS 注音輸入後按 Enter 送出（不記錄內容）")
+                                                .desired_width(300.),
+                                        );
+                                        self.ime_bridge_active = resp.has_focus();
+                                        if self.ime_bridge_active {
+                                            ctx.input(|i| {
+                                                for ev in &i.events {
+                                                    match ev {
+                                                        Event::Ime(ImeEvent::Preedit(s)) => {
+                                                            let _ = self.ime_sm.handle_event(
+                                                                HostImeEvent::Preedit(s.clone()),
+                                                            );
+                                                        }
+                                                        Event::Ime(ImeEvent::Disabled) => {
+                                                            let _ = self.ime_sm.handle_event(
+                                                                HostImeEvent::CancelPreedit,
+                                                            );
+                                                        }
+                                                        Event::Ime(ImeEvent::Commit(s)) => {
+                                                            if let Some(act) =
+                                                                self.ime_sm.handle_event(
+                                                                    HostImeEvent::Commit(s.clone()),
+                                                                )
+                                                            {
+                                                                pending_ime_action = Some(act);
+                                                            }
+                                                        }
+                                                        Event::Key {
+                                                            key: Key::Escape,
+                                                            pressed: true,
+                                                            ..
+                                                        } => {
+                                                            let _ = self.ime_sm.handle_event(
+                                                                HostImeEvent::CancelPreedit,
+                                                            );
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        let send_clicked = ui.button("送出文字").clicked()
+                                            || (resp.lost_focus()
+                                                && ctx.input(|i| i.key_pressed(Key::Enter)));
+                                        if send_clicked && !self.ime_draft_input.is_empty() {
+                                            let committed = std::mem::take(&mut self.ime_draft_input);
+                                            if let Some(act) = self
+                                                .ime_sm
+                                                .handle_event(HostImeEvent::Commit(committed))
+                                            {
+                                                pending_ime_action = Some(act);
+                                            }
+                                        }
+                                        if ui.button("退格（Backspace）").clicked() {
+                                            if let Some(act) =
+                                                self.ime_sm.handle_event(HostImeEvent::Backspace)
+                                            {
+                                                pending_ime_action = Some(act);
+                                            }
+                                        }
+                                    });
+                                    if !self.ime_sm.active_preedit().is_empty() {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "macOS 本機組字中（尚未送往 Android）：{}",
+                                                self.ime_sm.active_preedit()
+                                            ))
+                                            .size(12.)
+                                            .color(WARN_AMBER),
+                                        );
+                                    }
+                                    if let Some(act) = pending_ime_action {
+                                        self.ime_draft_input.clear();
+                                        self.start_deliver_ime_action(act);
+                                    }
                                 });
 
                                 ui.separator();
@@ -1695,7 +1858,12 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
                 return Some(1);
             }
         };
-        match store.migrate_to_tablet_profile(&avd_id, instance::inspect_system_process) {
+        let clear_wm_overrides = has_flag(args, "--clear-wm-overrides");
+        match store.migrate_to_tablet_profile(
+            &avd_id,
+            clear_wm_overrides,
+            instance::inspect_system_process,
+        ) {
             Ok(res) => {
                 println!("TABLET_MIGRATE_OK=true");
                 println!("avd_id={}", res.avd_id);
@@ -1708,11 +1876,135 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
                     res.new_width, res.new_height, res.new_dpi
                 );
                 println!("expected_smallest_screen_width_dp={}", res.expected_sw_dp);
+                println!("clear_wm_overrides={clear_wm_overrides}");
                 println!("backup_created={}", res.backup_created);
                 return Some(0);
             }
             Err(e) => {
                 eprintln!("TABLET_MIGRATE_FAIL: {e}");
+                return Some(1);
+            }
+        }
+    }
+
+    if let Some(apk_arg) = parse_flag_value(args, "--ime-setup") {
+        let probe = RuntimeProbe::detect_with_data_dir(data_dir.as_deref());
+        let store = match IsolatedStore::resolve(data_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("IME_SETUP_FAIL: {e}");
+                return Some(1);
+            }
+        };
+        let Some(adb) = probe.adb.as_deref() else {
+            eprintln!("IME_SETUP_FAIL: 找不到 ADB 執行檔");
+            return Some(1);
+        };
+        let Ok(Some(lock)) = store.read_lock(&avd_id) else {
+            eprintln!("IME_SETUP_FAIL: 找不到執行中受管裝置 {avd_id} 的鎖檔");
+            return Some(1);
+        };
+        let adb_port = IsolatedStore::resolve_adb_server_port(
+            cli_adb_port,
+            probe.runtime_mode == RuntimeMode::BundledStandalone,
+        );
+        let runner = ScopedSystemRunner::for_runtime(&store, &probe, adb_port);
+        match ensure_managed_ime_ready(
+            &runner,
+            adb,
+            &store,
+            &lock,
+            &PathBuf::from(apk_arg),
+            Duration::from_secs(30),
+        ) {
+            Ok(msg) => {
+                println!("IME_SETUP_OK: {msg}");
+                return Some(0);
+            }
+            Err(e) => {
+                eprintln!("IME_SETUP_FAIL: {e}");
+                return Some(1);
+            }
+        }
+    }
+
+    if let Some(commit_text) = parse_flag_value(args, "--ime-commit-text") {
+        let probe = RuntimeProbe::detect_with_data_dir(data_dir.as_deref());
+        let store = match IsolatedStore::resolve(data_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("IME_COMMIT_FAIL: {e}");
+                return Some(1);
+            }
+        };
+        let Some(adb) = probe.adb.as_deref() else {
+            eprintln!("IME_COMMIT_FAIL: 找不到 ADB 執行檔");
+            return Some(1);
+        };
+        let Ok(Some(lock)) = store.read_lock(&avd_id) else {
+            eprintln!("IME_COMMIT_FAIL: 找不到執行中受管裝置 {avd_id} 的鎖檔");
+            return Some(1);
+        };
+        let adb_port = IsolatedStore::resolve_adb_server_port(
+            cli_adb_port,
+            probe.runtime_mode == RuntimeMode::BundledStandalone,
+        );
+        let runner = ScopedSystemRunner::for_runtime(&store, &probe, adb_port);
+        match deliver_managed_ime_action(
+            &runner,
+            adb,
+            &store,
+            &lock,
+            &GuestImeAction::CommitUtf8(commit_text),
+            LifecycleTimeouts::default().command_timeout,
+        ) {
+            Ok(msg) => {
+                println!("IME_COMMIT_OK: {msg}");
+                return Some(0);
+            }
+            Err(e) => {
+                eprintln!("IME_COMMIT_FAIL: {e}");
+                return Some(1);
+            }
+        }
+    }
+
+    if has_flag(args, "--ime-backspace") {
+        let probe = RuntimeProbe::detect_with_data_dir(data_dir.as_deref());
+        let store = match IsolatedStore::resolve(data_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("IME_BACKSPACE_FAIL: {e}");
+                return Some(1);
+            }
+        };
+        let Some(adb) = probe.adb.as_deref() else {
+            eprintln!("IME_BACKSPACE_FAIL: 找不到 ADB 執行檔");
+            return Some(1);
+        };
+        let Ok(Some(lock)) = store.read_lock(&avd_id) else {
+            eprintln!("IME_BACKSPACE_FAIL: 找不到執行中受管裝置 {avd_id} 的鎖檔");
+            return Some(1);
+        };
+        let adb_port = IsolatedStore::resolve_adb_server_port(
+            cli_adb_port,
+            probe.runtime_mode == RuntimeMode::BundledStandalone,
+        );
+        let runner = ScopedSystemRunner::for_runtime(&store, &probe, adb_port);
+        match deliver_managed_ime_action(
+            &runner,
+            adb,
+            &store,
+            &lock,
+            &GuestImeAction::DeleteBackward(1),
+            LifecycleTimeouts::default().command_timeout,
+        ) {
+            Ok(msg) => {
+                println!("IME_BACKSPACE_OK: {msg}");
+                return Some(0);
+            }
+            Err(e) => {
+                eprintln!("IME_BACKSPACE_FAIL: {e}");
                 return Some(1);
             }
         }

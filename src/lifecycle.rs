@@ -7,6 +7,10 @@
 //! - Verified legacy advanced controls (custom size/orientation, reset display, APK install, nav keys, fullscreen)
 //! - Safe targeted shutdown and recovery (retains lock if shutdown unconfirmed or lock corrupt)
 
+use crate::ime::{
+    base64_encode, safe_status_summary, GuestImeAction, MANDROI_IME_ACTION_COMMIT_B64,
+    MANDROI_IME_ACTION_DELETE_BACKWARD, MANDROI_IME_COMPONENT, MANDROI_IME_PACKAGE,
+};
 use crate::instance::{
     allocate_managed_port, evaluate_process_identity, inspect_system_process,
     validate_isolated_avd_id, InstanceLock, InstanceProfile, IsolatedStore, LockInspection,
@@ -2730,6 +2734,168 @@ pub fn install_managed_apk(
     Ok(format!("已安裝 APK 至受管裝置 {}。", lock.serial))
 }
 
+/// Verifies 4D managed instance identity, installs MandroiPlayer's original MIT `MandroiImeService`
+/// APK if not yet installed, and enables/selects it as the active Android IME (zero clipboard, zero logging).
+pub fn ensure_managed_ime_ready(
+    runner: &dyn CommandRunner,
+    adb: &Path,
+    store: &IsolatedStore,
+    lock: &InstanceLock,
+    apk_path: &Path,
+    timeout: Duration,
+) -> Result<String, LifecycleError> {
+    verify_managed_instance_identity(runner, adb, store, lock, timeout)?;
+
+    let installed = runner
+        .run(
+            adb,
+            &adb_args(&lock.serial, &["shell", "pm", "path", MANDROI_IME_PACKAGE]),
+            timeout,
+        )
+        .map(|r| r.success && r.stdout.contains("package:"))
+        .unwrap_or(false);
+
+    if !installed {
+        if !apk_path.is_file() {
+            return Err(LifecycleError {
+                stage: BootStage::Ready,
+                code: "IME_APK_MISSING",
+                message: format!(
+                    "受管裝置尚未安裝原創 MandroiPlayer IME，且找不到 APK（{}）。",
+                    apk_path.display()
+                ),
+                remediation: "執行 `./scripts/build_ime_apk.sh` 產生本機 `dist/mandroi-ime.apk` 或使用內含 IME 的獨立套件後重試。".into(),
+                vm_still_running: true,
+            });
+        }
+        let args = vec![
+            "-s".into(),
+            lock.serial.clone(),
+            "install".into(),
+            "-r".into(),
+            apk_path.to_string_lossy().into_owned(),
+        ];
+        let res = runner.run(adb, &args, timeout).map_err(|e| LifecycleError {
+            stage: BootStage::Ready,
+            code: "IME_INSTALL_FAILED",
+            message: format!("安裝 MandroiPlayer IME APK 失敗：{e}"),
+            remediation: "確認受管裝置在線且 APK 簽章有效後重試。".into(),
+            vm_still_running: true,
+        })?;
+        if !res.success {
+            return Err(LifecycleError {
+                stage: BootStage::Ready,
+                code: "IME_INSTALL_FAILED",
+                message: format!("安裝 MandroiPlayer IME APK 失敗：{}", res.stderr.trim()),
+                remediation: "確認受管裝置空間充足且 APK 有效後重試。".into(),
+                vm_still_running: true,
+            });
+        }
+    }
+
+    for args in [
+        vec!["shell", "ime", "enable", MANDROI_IME_COMPONENT],
+        vec!["shell", "ime", "set", MANDROI_IME_COMPONENT],
+    ] {
+        let res = runner
+            .run(adb, &adb_args(&lock.serial, &args), timeout)
+            .map_err(|e| LifecycleError {
+                stage: BootStage::Ready,
+                code: "IME_ENABLE_FAILED",
+                message: format!("啟用 MandroiPlayer IME 失敗：{e}"),
+                remediation: "確認受管裝置已完成開機後重試。".into(),
+                vm_still_running: true,
+            })?;
+        if !res.success {
+            return Err(LifecycleError {
+                stage: BootStage::Ready,
+                code: "IME_ENABLE_FAILED",
+                message: format!("啟用 MandroiPlayer IME 失敗：{}", res.stderr.trim()),
+                remediation: "確認受管裝置已安裝 MandroiPlayer IME 後重試。".into(),
+                vm_still_running: true,
+            });
+        }
+    }
+
+    Ok(format!(
+        "已在四維驗證之受管裝置 {} 啟用 MandroiPlayer IME（{}，InputConnection.commitText 通道就緒）。",
+        lock.serial, MANDROI_IME_COMPONENT
+    ))
+}
+
+/// Delivers a finalized UTF-8 commit or explicit backward delete to the 4D-verified managed Android
+/// instance via `MandroiImeService` (`InputConnection.commitText` / `deleteSurroundingText`).
+///
+/// Privacy & safety invariants:
+/// - Verifies 4D managed instance identity BEFORE every broadcast.
+/// - NEVER uses `adb shell input text` (ASCII-only) or gRPC `sendKey` (drops non-ASCII).
+/// - NEVER touches clipboard and NEVER includes user text or Base64 payload in logs or error messages.
+pub fn deliver_managed_ime_action(
+    runner: &dyn CommandRunner,
+    adb: &Path,
+    store: &IsolatedStore,
+    lock: &InstanceLock,
+    action: &GuestImeAction,
+    timeout: Duration,
+) -> Result<String, LifecycleError> {
+    verify_managed_instance_identity(runner, adb, store, lock, timeout)?;
+
+    let args: Vec<String> = match action {
+        GuestImeAction::CommitUtf8(text) => {
+            if text.is_empty() {
+                return Ok("略過空白輸入。".into());
+            }
+            let b64 = base64_encode(text.as_bytes());
+            vec![
+                "-s".into(),
+                lock.serial.clone(),
+                "shell".into(),
+                "am".into(),
+                "broadcast".into(),
+                "-a".into(),
+                MANDROI_IME_ACTION_COMMIT_B64.into(),
+                "--es".into(),
+                "b64".into(),
+                b64,
+            ]
+        }
+        GuestImeAction::DeleteBackward(count) => {
+            let n = (*count).clamp(1, 64).to_string();
+            vec![
+                "-s".into(),
+                lock.serial.clone(),
+                "shell".into(),
+                "am".into(),
+                "broadcast".into(),
+                "-a".into(),
+                MANDROI_IME_ACTION_DELETE_BACKWARD.into(),
+                "--ei".into(),
+                "count".into(),
+                n,
+            ]
+        }
+    };
+
+    let res = runner.run(adb, &args, timeout).map_err(|_| LifecycleError {
+        stage: BootStage::Ready,
+        code: "IME_DELIVER_FAILED",
+        message: "透過受管 IME 通道送出文字時發生通訊錯誤（基於隱私不記錄輸入內容）。".into(),
+        remediation: "確認受管裝置在線且已啟用 MandroiPlayer IME 後重試。".into(),
+        vm_still_running: true,
+    })?;
+    if !res.success {
+        return Err(LifecycleError {
+            stage: BootStage::Ready,
+            code: "IME_DELIVER_FAILED",
+            message: "受管 Android 拒絕或未能處理 IME 廣播（基於隱私不記錄輸入內容）。".into(),
+            remediation: "請先點選「啟用受管 Android 中文輸入橋接」並確認 Android 文字欄已取得焦點。".into(),
+            vm_still_running: true,
+        });
+    }
+
+    Ok(safe_status_summary(action))
+}
+
 pub fn send_managed_key(
     runner: &dyn CommandRunner,
     adb: &Path,
@@ -5115,6 +5281,114 @@ while left and time.monotonic()<end:
         assert!(
             !calls.iter().any(|c| c.contains("wm size reset")),
             "live reconnect must not reset wm size on running VM: {calls:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ime_delivery_verifies_4d_identity_encodes_utf8_base64_and_never_logs_plaintext() {
+        let (dir, store) = temp_store("ime-4d");
+        let avd_id = DEFAULT_INSTANCE_ID;
+        let avd_dir = store.avd_dir(avd_id).unwrap();
+        fs::create_dir_all(&avd_dir).unwrap();
+        let lock = InstanceLock::new(
+            avd_id,
+            store.canonical_data_root().unwrap(),
+            store.canonical_avd_dir(avd_id).unwrap(),
+            8181,
+            "Tue Dec 23 13:00:00 2026".into(),
+            5620,
+        );
+        store.write_lock(&lock).unwrap();
+
+        let mock = MockRunner::new();
+        mock.procs.lock().unwrap().insert(
+            8181,
+            ProcessSnapshot {
+                pid: 8181,
+                lstart: "Tue Dec 23 13:00:00 2026".into(),
+                command: format!("/fake/emulator -avd {avd_id} -port 5620"),
+            },
+        );
+        mock.set_resp("devices -l", "List of devices attached\nemulator-5620 device model:MandroiPlayer\n");
+        mock.set_resp("-s emulator-5620 emu avd name", &format!("{avd_id}\nOK\n"));
+        mock.set_resp(
+            "-s emulator-5620 emu avd path",
+            &format!("{}\nOK\n", store.canonical_avd_dir(avd_id).unwrap().display()),
+        );
+        let sample = "繁體中文測試123！@#";
+        let expected_b64 = base64_encode(sample.as_bytes());
+        mock.set_resp(
+            &format!(
+                "-s emulator-5620 shell am broadcast -a {MANDROI_IME_ACTION_COMMIT_B64} --es b64 {expected_b64}"
+            ),
+            "Broadcast completed: result=0\n",
+        );
+        mock.set_resp(
+            &format!(
+                "-s emulator-5620 shell am broadcast -a {MANDROI_IME_ACTION_DELETE_BACKWARD} --ei count 1"
+            ),
+            "Broadcast completed: result=0\n",
+        );
+
+        let adb = PathBuf::from("/fake/adb");
+        let ok_msg = deliver_managed_ime_action(
+            &mock,
+            &adb,
+            &store,
+            &lock,
+            &GuestImeAction::CommitUtf8(sample.into()),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(!ok_msg.contains(sample), "status must never leak user text");
+        assert!(!ok_msg.contains(&expected_b64), "status must never leak base64 payload");
+
+        deliver_managed_ime_action(
+            &mock,
+            &adb,
+            &store,
+            &lock,
+            &GuestImeAction::DeleteBackward(1),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+
+        let calls = mock.calls.lock().unwrap().clone();
+        assert!(
+            !calls.iter().any(|c| c.contains("input text")),
+            "must NEVER use ASCII-only adb shell input text"
+        );
+        assert!(calls.iter().any(|c| c.contains(MANDROI_IME_ACTION_COMMIT_B64)));
+        assert!(calls.iter().any(|c| c.contains(MANDROI_IME_ACTION_DELETE_BACKWARD)));
+
+        // Negative: wrong AVD path (4D mismatch) MUST reject with ZERO broadcasts!
+        let bad_mock = MockRunner::new();
+        bad_mock.procs.lock().unwrap().insert(
+            8181,
+            ProcessSnapshot {
+                pid: 8181,
+                lstart: "Tue Dec 23 13:00:00 2026".into(),
+                command: format!("/fake/emulator -avd {avd_id} -port 5620"),
+            },
+        );
+        bad_mock.set_resp("-s emulator-5620 emu avd name", &format!("{avd_id}\nOK\n"));
+        bad_mock.set_resp("-s emulator-5620 emu avd path", "/other/private/avd\nOK\n");
+        let err = deliver_managed_ime_action(
+            &bad_mock,
+            &adb,
+            &store,
+            &lock,
+            &GuestImeAction::CommitUtf8("機密文字".into()),
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert!(!err.to_string().contains("機密文字"));
+        let bad_calls = bad_mock.calls.lock().unwrap().clone();
+        assert!(
+            !bad_calls.iter().any(|c| c.contains("broadcast")),
+            "unverified 4D target must receive ZERO IME broadcasts: {bad_calls:?}"
         );
 
         let _ = fs::remove_dir_all(&dir);
