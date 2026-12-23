@@ -41,6 +41,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+sys.dont_write_bytecode = True
 import generate_third_party_notices as tp_notices
 
 DEFAULT_REPO_LICENSE = REPO_ROOT / "LICENSE"
