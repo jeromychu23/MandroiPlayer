@@ -904,6 +904,19 @@ def verify_third_party_directory(
 
         # Validate against independent pinned upstream source rules (blocks forged VCS/URL, deleted upstream refs, truncated cache!)
         uc = up_crates_by_nv.get(nv)
+        expected_source_notice = uc.get("source_copyright_notice") if uc is not None else None
+        if expected_source_notice:
+            if "source_copyright_notice" not in dep or dep.get("source_copyright_notice") != expected_source_notice:
+                errors.append(
+                    f"Crate {name} {ver} field 'source_copyright_notice' mismatch vs pinned source: "
+                    f"expected {expected_source_notice!r}, got {dep.get('source_copyright_notice')!r}"
+                )
+        elif "source_copyright_notice" in dep:
+            errors.append(
+                f"Crate {name} {ver} has unexpected unsupported attribution field 'source_copyright_notice': "
+                f"{dep.get('source_copyright_notice')!r}"
+            )
+
         upstream_lfs = [lf for lf in lic_files if isinstance(lf, dict) and lf.get("origin") == "upstream-vcs"]
         if uc is not None:
             if dep.get("vcs_sha1") != uc["commit"]:
@@ -915,10 +928,6 @@ def verify_third_party_directory(
                 errors.append(
                     f"Crate {name} {ver} license_text_status mismatch vs pinned source: "
                     f"inventory={dep.get('license_text_status')!r}, pinned={uc['status']!r}"
-                )
-            if uc.get("source_copyright_notice") and dep.get("source_copyright_notice") != uc["source_copyright_notice"]:
-                errors.append(
-                    f"Crate {name} {ver} source_copyright_notice mismatch vs pinned source"
                 )
             expected_up_files = uc["files"]
             actual_up_by_path = {lf.get("source_path"): lf for lf in upstream_lfs}
@@ -1066,8 +1075,18 @@ def verify_third_party_directory(
                     f"Embedded asset {key} chosen_license mismatch vs pinned spec: "
                     f"inventory={a.get('chosen_license')!r}, pinned={spec['chosen_license']!r}"
                 )
-            if spec.get("embedded_copyright_notice") and a.get("embedded_copyright_notice") != spec["embedded_copyright_notice"]:
-                errors.append(f"Embedded asset {key} embedded_copyright_notice mismatch vs pinned spec")
+            expected_emb_notice = spec.get("embedded_copyright_notice")
+            if expected_emb_notice:
+                if "embedded_copyright_notice" not in a or a.get("embedded_copyright_notice") != expected_emb_notice:
+                    errors.append(
+                        f"Embedded asset {key} field 'embedded_copyright_notice' mismatch vs pinned spec: "
+                        f"expected {expected_emb_notice!r}, got {a.get('embedded_copyright_notice')!r}"
+                    )
+            elif "embedded_copyright_notice" in a:
+                errors.append(
+                    f"Embedded asset {key} has unexpected unsupported attribution field 'embedded_copyright_notice': "
+                    f"{a.get('embedded_copyright_notice')!r}"
+                )
 
             # Verify non-empty exact license_files mapping
             alics = a.get("license_files")
@@ -1375,6 +1394,38 @@ class ThirdPartyNoticesGeneratorTests(unittest.TestCase):
         self._sync_md_and_files(inv)
         errs = verify_third_party_directory(self.copy_dir, REPO_ROOT)
         self.assertTrue(any("Cargo.lock version drift" in e or "set mismatch" in e for e in errs), errs)
+
+    def test_negative_unsupported_attribution_on_dispatch_rejected(self) -> None:
+        inv = json.loads((self.copy_dir / "inventory.json").read_text(encoding="utf-8"))
+        dep = next(d for d in inv["normal_dependencies"] if d["name"] == "dispatch" and d["version"] == "0.2.0")
+        dep["source_copyright_notice"] = "TEST-UNSUPPORTED-ATTRIBUTION"
+        self._sync_md_and_files(inv)
+        errs = verify_third_party_directory(self.copy_dir, REPO_ROOT)
+        self.assertTrue(
+            any("dispatch 0.2.0" in e and "source_copyright_notice" in e for e in errs),
+            errs,
+        )
+
+    def test_negative_unsupported_attribution_on_objc2_rejected(self) -> None:
+        inv = json.loads((self.copy_dir / "inventory.json").read_text(encoding="utf-8"))
+        dep = next(d for d in inv["normal_dependencies"] if d["name"] == "objc2" and d["version"] == "0.6.5")
+        dep["source_copyright_notice"] = "TEST-UNSUPPORTED-ATTRIBUTION"
+        self._sync_md_and_files(inv)
+        errs = verify_third_party_directory(self.copy_dir, REPO_ROOT)
+        self.assertTrue(
+            any("objc2 0.6.5" in e and "source_copyright_notice" in e for e in errs),
+            errs,
+        )
+
+    def test_negative_unsupported_attribution_on_shader_asset_rejected(self) -> None:
+        inv = json.loads((self.copy_dir / "inventory.json").read_text(encoding="utf-8"))
+        inv["embedded_assets"][-1]["embedded_copyright_notice"] = "TEST-UNSUPPORTED-ATTRIBUTION"
+        self._sync_md_and_files(inv)
+        errs = verify_third_party_directory(self.copy_dir, REPO_ROOT)
+        self.assertTrue(
+            any("vertex.glsl" in e and "embedded_copyright_notice" in e for e in errs),
+            errs,
+        )
 
 
 def main(argv: list[str]) -> int:

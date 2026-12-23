@@ -27,7 +27,7 @@
 cargo check --locked --offline
 cargo test --locked --offline
 
-# 2. 離線核對啟動器第三方開源聲明與 Cargo.lock／固定上游來源清單一致性，並執行生成器自檢（10 項正反例，含損毀快取、同步假版本與偽造 VCS/URL/rustc）
+# 2. 離線核對啟動器第三方開源聲明與 Cargo.lock／固定上游來源清單一致性，並執行生成器自檢（13 項正反例，含損毀快取、同步假版本、偽造 VCS/URL/rustc 與無依據署名欄位拒收）
 # （離線重建／核對前置：本機 CARGO_HOME 須已含 Cargo.lock 鎖定套件快取、本機 rustc sysroot 具備 COPYRIGHT-library.html 與 licenses/，以及與 scripts/third_party_pinned_sources.json 相符之上游原文快取）
 python3 scripts/generate_third_party_notices.py --check
 python3 scripts/generate_third_party_notices.py --test
@@ -35,7 +35,7 @@ python3 scripts/generate_third_party_notices.py --test
 # 3. 建置原生 MandroiPlayer.app、單一 MandroiPlayer.dmg 與本機版本追溯清單（輸出於 dist/）
 ./scripts/build_dmg.sh
 
-# 4. 執行驗證器自檢（含 46 項獨立負例與正例測試，涵蓋共用簽章／公證規格完整相等與單欄竄改零執行防線、共用權威第三方核對／同步假版本 99.99.99／偽造 objc2 VCS 與 URL／刪除上游引用／清零缺口／清空字型映射／偽造 rustc commit／Cargo.lock 漂移零執行防線、無效/空 manifest 零執行、--probe-runtime 單值鍵與元件一致性契約、掛載來源、截短授權與缺件畫面逾時）
+# 4. 執行驗證器自檢（含 49 項獨立負例與正例測試，涵蓋共用簽章／公證規格完整相等與單欄竄改零執行防線、共用權威第三方核對／同步假版本 99.99.99／偽造 objc2 VCS 與 URL／刪除上游引用／清零缺口／清空字型映射／偽造 rustc commit／無依據署名欄位拒收／Cargo.lock 漂移零執行防線、無效/空 manifest 零執行、--probe-runtime 單值鍵與元件一致性契約、掛載來源、截短授權與缺件畫面逾時）
 python3 scripts/verify_dmg_bundle.py --test
 
 # 5. 嚴格兩階段驗證 DMG（hdiutil verify、掛載來源、codesign 實檔簽章核對、共用規格之 .app/.dmg 簽章與本機流程未公證宣告完整比對、完整 LICENSE 與 third_party 逐檔 SHA-256 及 Cargo.lock 比對、manifest/Info.plist/執行檔 SHA-256 與 commit 核對，全通過後才執行極簡 Finder PATH 探測與缺件 GUI --screenshot 檢查）

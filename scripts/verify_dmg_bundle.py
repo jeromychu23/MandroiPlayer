@@ -2084,6 +2084,38 @@ exit 0
         errs = self._mutate_both_third_party_and_resync_all(mutate)
         self.assertTrue(any("rustc_commit_hash" in e for e in errs), errs)
 
+    def test_negative_third_party_unsupported_attribution_dispatch_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            dep = next(d for d in inv["normal_dependencies"] if d["name"] == "dispatch" and d["version"] == "0.2.0")
+            dep["source_copyright_notice"] = "TEST-UNSUPPORTED-ATTRIBUTION"
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(
+            any("dispatch 0.2.0" in e and "source_copyright_notice" in e for e in errs),
+            errs,
+        )
+
+    def test_negative_third_party_unsupported_attribution_objc2_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            dep = next(d for d in inv["normal_dependencies"] if d["name"] == "objc2" and d["version"] == "0.6.5")
+            dep["source_copyright_notice"] = "TEST-UNSUPPORTED-ATTRIBUTION"
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(
+            any("objc2 0.6.5" in e and "source_copyright_notice" in e for e in errs),
+            errs,
+        )
+
+    def test_negative_third_party_unsupported_attribution_shader_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            inv["embedded_assets"][-1]["embedded_copyright_notice"] = "TEST-UNSUPPORTED-ATTRIBUTION"
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(
+            any("vertex.glsl" in e and "embedded_copyright_notice" in e for e in errs),
+            errs,
+        )
+
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Strict two-phase verifier for MandroiPlayer.app & .dmg.")
