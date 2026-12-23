@@ -41,6 +41,7 @@ pub const ISOLATED_AVD_PREFIX: &str = "mandroiplayer-isolated-";
 pub const DEFAULT_INSTANCE_ID: &str = "mandroiplayer-isolated-default";
 pub const MANAGED_PORT_START: u16 = 5620;
 pub const MANAGED_PORT_END: u16 = 5698;
+pub const DEFAULT_STANDALONE_ADB_PORT: u16 = 5047;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayPreset {
@@ -734,6 +735,51 @@ impl IsolatedStore {
             avd_home,
             home_dir,
         })
+    }
+
+    /// Writable isolated directory for `ANDROID_USER_HOME` / `ANDROID_EMULATOR_HOME`
+    /// (holds `adbkey`, emulator settings, etc. — strictly inside `data_root`, never `.app` or `~/.android`).
+    pub fn android_home_dir(&self) -> PathBuf {
+        self.data_root.join("android-home")
+    }
+
+    /// Writable isolated directory for user-consented First-Run Runtime Setup installation.
+    #[allow(dead_code)]
+    pub fn managed_runtime_dir(&self) -> PathBuf {
+        self.data_root.join("runtime")
+    }
+
+    pub fn ensure_writable_android_home(&self) -> Result<PathBuf, String> {
+        let dir = self.android_home_dir();
+        self.ensure_safe_managed_path(&dir)?;
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("無法建立受管隔離 android-home 目錄（{}）：{e}", dir.display()))?;
+        self.ensure_safe_managed_path(&dir)?;
+        fs::canonicalize(&dir)
+            .map_err(|e| format!("無法解析受管隔離 android-home 目錄：{e}"))
+    }
+
+    /// Resolves dedicated loopback ADB server port without colliding with system default 5037.
+    /// Precedence: CLI `--adb-port` > `MANDROIPLAYER_ADB_SERVER_PORT` > `ANDROID_ADB_SERVER_PORT`
+    /// > `Some(DEFAULT_STANDALONE_ADB_PORT)` in `BundledStandalone` mode > `None` in standard mode.
+    pub fn resolve_adb_server_port(cli_port: Option<u16>, standalone_mode: bool) -> Option<u16> {
+        if let Some(p) = cli_port.filter(|&p| p >= 1024) {
+            return Some(p);
+        }
+        for key in ["MANDROIPLAYER_ADB_SERVER_PORT", "ANDROID_ADB_SERVER_PORT"] {
+            if let Ok(raw) = env::var(key) {
+                if let Ok(p) = raw.trim().parse::<u16>() {
+                    if p >= 1024 {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        if standalone_mode {
+            Some(DEFAULT_STANDALONE_ADB_PORT)
+        } else {
+            None
+        }
     }
 
     pub fn canonical_data_root(&self) -> Result<PathBuf, String> {

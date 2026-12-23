@@ -20,9 +20,9 @@ use lifecycle::{
     apply_managed_display, bootstrap_and_open_play, install_managed_apk,
     open_play_store_and_verify, probe_live_instance_state, reset_managed_display, safe_recover,
     safe_shutdown, send_managed_key, toggle_managed_fullscreen, BootStage, LifecycleTimeouts,
-    LiveInstanceState, ReadyReport, SystemRunner,
+    LiveInstanceState, ReadyReport, ScopedSystemRunner,
 };
-use runtime::{DiagnosticSeverity, RuntimeOrigin, RuntimeProbe};
+use runtime::{DiagnosticSeverity, RuntimeMode, RuntimeOrigin, RuntimeProbe};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -239,8 +239,12 @@ impl MandroiPlayerApp {
         self.status_msg = "檢查中：正在異步核對受管裝置端點、開機完成狀態與前景畫面…".into();
         let probe = self.probe.clone();
         let avd_id = self.profile.id.clone();
+        let adb_port = IsolatedStore::resolve_adb_server_port(
+            None,
+            probe.runtime_mode == RuntimeMode::BundledStandalone,
+        );
         self.job = Some(thread::spawn(move || {
-            let runner = SystemRunner;
+            let runner = ScopedSystemRunner::for_runtime(&store, &probe, adb_port);
             let state = probe_live_instance_state(
                 &runner,
                 &probe,
@@ -341,8 +345,12 @@ impl MandroiPlayerApp {
         self.error_msg = None;
         self.status_msg = "正在背景執行受管啟動流程…".into();
 
+        let adb_port = IsolatedStore::resolve_adb_server_port(
+            None,
+            probe.runtime_mode == RuntimeMode::BundledStandalone,
+        );
         self.job = Some(thread::spawn(move || {
-            let runner = SystemRunner;
+            let runner = ScopedSystemRunner::for_runtime(&store, &probe, adb_port);
             let timeouts = LifecycleTimeouts::default();
             let res = bootstrap_and_open_play(
                 &runner,
@@ -377,7 +385,7 @@ impl MandroiPlayerApp {
     fn run_verified_action(
         &mut self,
         status_label: &str,
-        f: impl FnOnce(&SystemRunner, PathBuf, IsolatedStore, InstanceLock) -> Result<String, lifecycle::LifecycleError>
+        f: impl FnOnce(&ScopedSystemRunner, PathBuf, IsolatedStore, InstanceLock) -> Result<String, lifecycle::LifecycleError>
             + Send
             + 'static,
     ) {
@@ -393,10 +401,15 @@ impl MandroiPlayerApp {
             self.error_msg = Some("找不到 ADB 執行檔。".into());
             return;
         };
+        let probe = self.probe.clone();
+        let adb_port = IsolatedStore::resolve_adb_server_port(
+            None,
+            probe.runtime_mode == RuntimeMode::BundledStandalone,
+        );
         self.error_msg = None;
         self.status_msg = status_label.to_owned();
         self.job = Some(thread::spawn(move || {
-            let runner = SystemRunner;
+            let runner = ScopedSystemRunner::for_runtime(&store, &probe, adb_port);
             match f(&runner, adb, store, lock) {
                 Ok(msg) => JobOutcome::ActionMessage(msg),
                 Err(err) => JobOutcome::Failed {
@@ -514,8 +527,12 @@ impl MandroiPlayerApp {
         self.stage = BootStage::Stopping;
         self.error_msg = None;
         self.status_msg = "正在核對四維身分並安全關閉受管隔離裝置…".into();
+        let adb_port = IsolatedStore::resolve_adb_server_port(
+            None,
+            probe.runtime_mode == RuntimeMode::BundledStandalone,
+        );
         self.job = Some(thread::spawn(move || {
-            let runner = SystemRunner;
+            let runner = ScopedSystemRunner::for_runtime(&store, &probe, adb_port);
             let timeouts = LifecycleTimeouts::default();
             match safe_shutdown(&runner, &probe, &store, &avd_id, &timeouts) {
                 Ok(msg) => JobOutcome::Stopped(msg),
@@ -535,8 +552,12 @@ impl MandroiPlayerApp {
         let avd_id = self.profile.id.clone();
         self.error_msg = None;
         self.status_msg = "正在執行隔離實例安全復原…".into();
+        let adb_port = IsolatedStore::resolve_adb_server_port(
+            None,
+            probe.runtime_mode == RuntimeMode::BundledStandalone,
+        );
         self.job = Some(thread::spawn(move || {
-            let runner = SystemRunner;
+            let runner = ScopedSystemRunner::for_runtime(&store, &probe, adb_port);
             let timeouts = LifecycleTimeouts::default();
             match safe_recover(&runner, &probe, &store, &avd_id, &timeouts) {
                 Ok(msg) => JobOutcome::Recovered(msg),
@@ -684,7 +705,8 @@ impl eframe::App for MandroiPlayerApp {
                             self.refresh_env();
                         }
                         let (badge_col, short_badge) = match self.probe.origin {
-                            RuntimeOrigin::Bundled => (MINT, "內建 Runtime"),
+                            RuntimeOrigin::Bundled => (MINT, "內建獨立 Runtime（僅本機離線自用）"),
+                            RuntimeOrigin::ManagedRuntime => (MINT, "受管使用者 Runtime（已同意核實）"),
                             RuntimeOrigin::LocalDevEnvironment => (WARN_AMBER, "本機開發環境"),
                             RuntimeOrigin::Missing => (ERR_RED, "缺少 Runtime"),
                         };
@@ -1027,8 +1049,13 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
         return Some(0);
     }
 
+    let data_dir = parse_flag_value(args, "--data-dir").map(PathBuf::from);
+    let avd_id = parse_flag_value(args, "--avd-id")
+        .unwrap_or_else(|| instance::DEFAULT_INSTANCE_ID.into());
+    let cli_adb_port = parse_flag_value(args, "--adb-port").and_then(|s| s.parse::<u16>().ok());
+
     if has_flag(args, "--probe-runtime") {
-        let probe = RuntimeProbe::detect();
+        let probe = RuntimeProbe::detect_with_data_dir(data_dir.as_deref());
         println!("app={APP_NAME} version={APP_VERSION} commit={BUILD_GIT_SHA} dirty={BUILD_GIT_DIRTY} channel={BUILD_CHANNEL}");
         println!("runtime_origin={:?}", probe.origin);
         println!("runtime_label={}", probe.origin.display_label());
@@ -1052,12 +1079,8 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
         return Some(if probe.is_bootable() { 0 } else { 2 });
     }
 
-    let data_dir = parse_flag_value(args, "--data-dir").map(PathBuf::from);
-    let avd_id = parse_flag_value(args, "--avd-id")
-        .unwrap_or_else(|| instance::DEFAULT_INSTANCE_ID.into());
-
     if has_flag(args, "--recover") {
-        let probe = RuntimeProbe::detect();
+        let probe = RuntimeProbe::detect_with_data_dir(data_dir.as_deref());
         let store = match IsolatedStore::resolve(data_dir) {
             Ok(s) => s,
             Err(e) => {
@@ -1065,7 +1088,11 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
                 return Some(1);
             }
         };
-        let runner = SystemRunner;
+        let adb_port = IsolatedStore::resolve_adb_server_port(
+            cli_adb_port,
+            probe.runtime_mode == RuntimeMode::BundledStandalone,
+        );
+        let runner = ScopedSystemRunner::for_runtime(&store, &probe, adb_port);
         match safe_recover(&runner, &probe, &store, &avd_id, &LifecycleTimeouts::default()) {
             Ok(msg) => {
                 println!("RECOVER_OK: {msg}");
@@ -1079,7 +1106,7 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
     }
 
     if has_flag(args, "--stop") {
-        let probe = RuntimeProbe::detect();
+        let probe = RuntimeProbe::detect_with_data_dir(data_dir.as_deref());
         let store = match IsolatedStore::resolve(data_dir) {
             Ok(s) => s,
             Err(e) => {
@@ -1087,7 +1114,11 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
                 return Some(1);
             }
         };
-        let runner = SystemRunner;
+        let adb_port = IsolatedStore::resolve_adb_server_port(
+            cli_adb_port,
+            probe.runtime_mode == RuntimeMode::BundledStandalone,
+        );
+        let runner = ScopedSystemRunner::for_runtime(&store, &probe, adb_port);
         match safe_shutdown(&runner, &probe, &store, &avd_id, &LifecycleTimeouts::default()) {
             Ok(msg) => {
                 println!("STOP_OK: {msg}");
@@ -1101,7 +1132,7 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
     }
 
     if has_flag(args, "--bootstrap-play") {
-        let probe = RuntimeProbe::detect();
+        let probe = RuntimeProbe::detect_with_data_dir(data_dir.as_deref());
         let store = match IsolatedStore::resolve(data_dir) {
             Ok(s) => s,
             Err(e) => {
@@ -1127,9 +1158,17 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
             timeouts.boot_completed_timeout = Duration::from_secs(secs);
         }
 
-        let runner = SystemRunner;
+        let adb_port = IsolatedStore::resolve_adb_server_port(
+            cli_adb_port,
+            probe.runtime_mode == RuntimeMode::BundledStandalone,
+        );
+        let runner = ScopedSystemRunner::for_runtime(&store, &probe, adb_port);
         println!("app={APP_NAME} version={APP_VERSION} commit={BUILD_GIT_SHORT} dirty={BUILD_GIT_DIRTY} channel={BUILD_CHANNEL}");
         println!("runtime_origin={:?}", probe.origin);
+        println!("runtime_mode={}", probe.runtime_mode.as_str());
+        if let Some(p) = adb_port {
+            println!("adb_server_port={p}");
+        }
 
         match bootstrap_and_open_play(
             &runner,

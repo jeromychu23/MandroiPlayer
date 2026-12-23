@@ -190,6 +190,7 @@ impl ManagedProcess for SystemManagedProcess {
     }
 }
 
+#[allow(dead_code)]
 pub struct SystemRunner;
 
 fn drain_pipe_capped<R: Read + Send + 'static>(mut reader: R) -> thread::JoinHandle<Vec<u8>> {
@@ -215,61 +216,7 @@ fn drain_pipe_capped<R: Read + Send + 'static>(mut reader: R) -> thread::JoinHan
 
 impl CommandRunner for SystemRunner {
     fn run(&self, program: &Path, args: &[String], timeout: Duration) -> Result<CmdResult, String> {
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("無法執行命令（{}）：{e}", program.display()))?;
-
-        // Drain stdout and stderr concurrently while waiting so large outputs (>64KB) never deadlock!
-        let stdout_handle = child.stdout.take().map(drain_pipe_capped);
-        let stderr_handle = child.stderr.take().map(drain_pipe_capped);
-
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break st,
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        if let Some(h) = stdout_handle {
-                            let _ = h.join();
-                        }
-                        if let Some(h) = stderr_handle {
-                            let _ = h.join();
-                        }
-                        return Err(format!(
-                            "命令執行逾時（>{}s）：{} {}",
-                            timeout.as_secs(),
-                            program.display(),
-                            args.join(" ")
-                        ));
-                    }
-                    thread::sleep(Duration::from_millis(25));
-                }
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("等待命令失敗：{e}"));
-                }
-            }
-        };
-
-        let stdout_bytes = stdout_handle
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
-        let stderr_bytes = stderr_handle
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
-
-        Ok(CmdResult {
-            success: status.success(),
-            stdout: String::from_utf8_lossy(&stdout_bytes).trim().to_owned(),
-            stderr: String::from_utf8_lossy(&stderr_bytes).trim().to_owned(),
-        })
+        run_command_with_env(program, args, None, timeout)
     }
 
     fn spawn_emulator(
@@ -279,22 +226,7 @@ impl CommandRunner for SystemRunner {
         envs: &HashMap<String, String>,
         log_path: &Path,
     ) -> Result<Box<dyn ManagedProcess>, String> {
-        let stdout_log = File::create(log_path)
-            .map_err(|e| format!("無法建立模擬器記錄檔（{}）：{e}", log_path.display()))?;
-        let stderr_log = stdout_log
-            .try_clone()
-            .map_err(|e| format!("無法複製記錄檔控制代碼：{e}"))?;
-
-        let child = Command::new(emulator)
-            .args(args)
-            .envs(envs)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(stdout_log))
-            .stderr(Stdio::from(stderr_log))
-            .spawn()
-            .map_err(|e| format!("啟動模擬器失敗：{e}"))?;
-
-        Ok(Box::new(SystemManagedProcess { child }))
+        spawn_emulator_with_env(emulator, args, envs, log_path)
     }
 
     fn inspect_process(&self, pid: u32) -> ProcessQuery {
@@ -310,6 +242,190 @@ impl CommandRunner for SystemRunner {
     fn sleep(&self, dur: Duration) {
         thread::sleep(dur);
     }
+}
+
+/// Builds isolated environment variables so `adb` and `emulator` keep ALL writable state
+/// (`adbkey`, emulator settings, AVDs, locks) strictly inside `store.data_root` —
+/// never inside `.app` and never touching `~/.android` — and optionally bind ADB to a
+/// dedicated non-5037 loopback port.
+pub fn build_isolated_subprocess_env(
+    store: &IsolatedStore,
+    sdk_root: Option<&Path>,
+    adb_server_port: Option<u16>,
+) -> Result<HashMap<String, String>, String> {
+    let android_home = store.ensure_writable_android_home()?;
+    let mut envs = HashMap::new();
+    envs.insert(
+        "ANDROID_AVD_HOME".into(),
+        store.avd_home.to_string_lossy().into_owned(),
+    );
+    envs.insert(
+        "ANDROID_USER_HOME".into(),
+        android_home.to_string_lossy().into_owned(),
+    );
+    envs.insert(
+        "ANDROID_EMULATOR_HOME".into(),
+        android_home.to_string_lossy().into_owned(),
+    );
+    envs.insert(
+        "ANDROID_PREFS_ROOT".into(),
+        store.data_root.to_string_lossy().into_owned(),
+    );
+    if let Some(root) = sdk_root {
+        let root_str = root.to_string_lossy().into_owned();
+        envs.insert("ANDROID_SDK_ROOT".into(), root_str.clone());
+        envs.insert("ANDROID_HOME".into(), root_str);
+    }
+    if let Some(port) = adb_server_port {
+        envs.insert("ANDROID_ADB_SERVER_PORT".into(), port.to_string());
+    }
+    Ok(envs)
+}
+
+/// System runner scoped to an `IsolatedStore` with writable `android-home` and optional
+/// dedicated loopback `ANDROID_ADB_SERVER_PORT`.
+#[derive(Clone, Debug)]
+pub struct ScopedSystemRunner {
+    pub extra_env: HashMap<String, String>,
+}
+
+impl ScopedSystemRunner {
+    pub fn for_runtime(
+        store: &IsolatedStore,
+        probe: &RuntimeProbe,
+        adb_server_port: Option<u16>,
+    ) -> Self {
+        let extra_env =
+            build_isolated_subprocess_env(store, probe.root.as_deref(), adb_server_port)
+                .unwrap_or_default();
+        Self { extra_env }
+    }
+}
+
+impl CommandRunner for ScopedSystemRunner {
+    fn run(&self, program: &Path, args: &[String], timeout: Duration) -> Result<CmdResult, String> {
+        run_command_with_env(program, args, Some(&self.extra_env), timeout)
+    }
+
+    fn spawn_emulator(
+        &self,
+        emulator: &Path,
+        args: &[String],
+        envs: &HashMap<String, String>,
+        log_path: &Path,
+    ) -> Result<Box<dyn ManagedProcess>, String> {
+        let mut merged = self.extra_env.clone();
+        for (k, v) in envs {
+            merged.insert(k.clone(), v.clone());
+        }
+        spawn_emulator_with_env(emulator, args, &merged, log_path)
+    }
+
+    fn inspect_process(&self, pid: u32) -> ProcessQuery {
+        inspect_system_process(pid)
+    }
+
+    fn kill_pid(&self, pid: u32) {
+        let _ = Command::new("/bin/kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+    }
+
+    fn sleep(&self, dur: Duration) {
+        thread::sleep(dur);
+    }
+}
+
+fn run_command_with_env(
+    program: &Path,
+    args: &[String],
+    extra_env: Option<&HashMap<String, String>>,
+    timeout: Duration,
+) -> Result<CmdResult, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(envs) = extra_env {
+        cmd.envs(envs).env_remove("ADB_VENDOR_KEYS");
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("無法執行命令（{}）：{e}", program.display()))?;
+
+    // Drain stdout and stderr concurrently while waiting so large outputs (>64KB) never deadlock!
+    let stdout_handle = child.stdout.take().map(drain_pipe_capped);
+    let stderr_handle = child.stderr.take().map(drain_pipe_capped);
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
+                    return Err(format!(
+                        "命令執行逾時（>{}s）：{} {}",
+                        timeout.as_secs(),
+                        program.display(),
+                        args.join(" ")
+                    ));
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("等待命令失敗：{e}"));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    Ok(CmdResult {
+        success: status.success(),
+        stdout: String::from_utf8_lossy(&stdout_bytes).trim().to_owned(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).trim().to_owned(),
+    })
+}
+
+fn spawn_emulator_with_env(
+    emulator: &Path,
+    args: &[String],
+    envs: &HashMap<String, String>,
+    log_path: &Path,
+) -> Result<Box<dyn ManagedProcess>, String> {
+    let stdout_log = File::create(log_path)
+        .map_err(|e| format!("無法建立模擬器記錄檔（{}）：{e}", log_path.display()))?;
+    let stderr_log = stdout_log
+        .try_clone()
+        .map_err(|e| format!("無法複製記錄檔控制代碼：{e}"))?;
+
+    let child = Command::new(emulator)
+        .args(args)
+        .envs(envs)
+        .env_remove("ADB_VENDOR_KEYS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_log))
+        .stderr(Stdio::from(stderr_log))
+        .spawn()
+        .map_err(|e| format!("啟動模擬器失敗：{e}"))?;
+
+    Ok(Box::new(SystemManagedProcess { child }))
 }
 
 pub fn parse_adb_devices(output: &str) -> Vec<AdbDeviceEntry> {
@@ -1175,10 +1291,32 @@ where
                 emu_args.push("-no-audio".into());
             }
 
+            let android_home = store
+                .ensure_writable_android_home()
+                .map_err(|e| LifecycleError {
+                    stage: BootStage::LaunchingProcess,
+                    code: "ANDROID_HOME_PREP_FAILED",
+                    message: e,
+                    remediation: "確認隔離資料目錄可寫入且未包含符號連結。".into(),
+                    vm_still_running: false,
+                })?;
+
             let mut envs = HashMap::new();
             envs.insert(
                 "ANDROID_AVD_HOME".into(),
                 store.avd_home.to_string_lossy().into_owned(),
+            );
+            envs.insert(
+                "ANDROID_USER_HOME".into(),
+                android_home.to_string_lossy().into_owned(),
+            );
+            envs.insert(
+                "ANDROID_EMULATOR_HOME".into(),
+                android_home.to_string_lossy().into_owned(),
+            );
+            envs.insert(
+                "ANDROID_PREFS_ROOT".into(),
+                store.data_root.to_string_lossy().into_owned(),
             );
             envs.insert(
                 "ANDROID_SDK_ROOT".into(),
@@ -2913,6 +3051,7 @@ mod tests {
 
     fn fake_bootable_probe() -> RuntimeProbe {
         RuntimeProbe {
+            runtime_mode: crate::runtime::RuntimeMode::Standard,
             origin: RuntimeOrigin::LocalDevEnvironment,
             root: Some(PathBuf::from("/fake/sdk")),
             adb: Some(PathBuf::from("/fake/sdk/platform-tools/adb")),
@@ -3321,9 +3460,11 @@ mod tests {
         let empty_probe = RuntimeProbe::detect_with_env(&ProbeEnv {
             exe_path: None,
             home_dir: Some(dir.clone()),
+            managed_runtime_root: None,
             explicit_sdk_root: None,
             android_home: None,
             android_sdk_root: None,
+            runtime_mode_override: None,
         });
         let mock = MockRunner::new();
         let err = bootstrap_and_open_play(
@@ -4627,6 +4768,48 @@ while left and time.monotonic()<end:
         assert_eq!(fs::read(&userdata).unwrap(), b"my-data");
         // Verify flock mutex was cleanly released
         assert!(OperationMutexGuard::try_acquire(&store, DEFAULT_INSTANCE_ID, "start").is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn isolated_subprocess_env_separates_writable_android_home_and_dedicated_adb_port() {
+        let (dir, store) = temp_store("scoped-env");
+        let readonly_runtime = dir.join("readonly-app/Contents/Resources/runtime");
+        fs::create_dir_all(&readonly_runtime).unwrap();
+
+        let envs =
+            build_isolated_subprocess_env(&store, Some(&readonly_runtime), Some(5049)).unwrap();
+        let expected_ah = fs::canonicalize(store.android_home_dir()).unwrap();
+        assert_eq!(
+            envs.get("ANDROID_USER_HOME").map(String::as_str),
+            Some(expected_ah.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            envs.get("ANDROID_EMULATOR_HOME").map(String::as_str),
+            Some(expected_ah.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            envs.get("ANDROID_ADB_SERVER_PORT").map(String::as_str),
+            Some("5049")
+        );
+        assert_eq!(
+            envs.get("ANDROID_SDK_ROOT").map(String::as_str),
+            Some(readonly_runtime.to_string_lossy().as_ref())
+        );
+        assert!(store.android_home_dir().is_dir());
+        assert!(!store.android_home_dir().starts_with(&readonly_runtime));
+
+        // Standalone default port resolution picks non-5037 port when no CLI/env override
+        assert_eq!(
+            IsolatedStore::resolve_adb_server_port(Some(5051), false),
+            Some(5051)
+        );
+        assert_ne!(
+            crate::instance::DEFAULT_STANDALONE_ADB_PORT,
+            5037,
+            "standalone default ADB port must never collide with system 5037"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
