@@ -38,31 +38,16 @@ import unittest
 from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+import generate_third_party_notices as tp_notices
+
 DEFAULT_REPO_LICENSE = REPO_ROOT / "LICENSE"
 DEFAULT_REPO_THIRD_PARTY = REPO_ROOT / "third_party"
 DEFAULT_CARGO_LOCK = REPO_ROOT / "Cargo.lock"
 DEFAULT_SIGNING_SPEC = REPO_ROOT / "scripts" / "signing_notarization_spec.json"
-REQUIRED_EMBEDDED_ASSETS: set[tuple[str, str]] = {
-    ("epaint_default_fonts", "fonts/Hack-Regular.ttf"),
-    ("epaint_default_fonts", "fonts/emoji-icon-font.ttf"),
-    ("epaint_default_fonts", "fonts/NotoEmoji-Regular.ttf"),
-    ("epaint_default_fonts", "fonts/Ubuntu-Light.ttf"),
-    ("eframe", "data/icon.png"),
-    ("egui_glow", "src/shader/fragment.glsl"),
-    ("egui_glow", "src/shader/vertex.glsl"),
-}
-REQUIRED_TOOLCHAIN_RLIBS: list[str] = [
-    "addr2line",
-    "alloc",
-    "compiler_builtins",
-    "core",
-    "gimli",
-    "hashbrown",
-    "object",
-    "panic_unwind",
-    "rustc_demangle",
-    "std",
-]
+DEFAULT_PINNED_SOURCES = REPO_ROOT / "scripts" / "third_party_pinned_sources.json"
 VERSION_OUT_RE = re.compile(
     r"^MandroiPlayer v([^\s]+)\s+\(commit=([0-9a-f]{40}|unknown),\s*state=([^,]+),\s*channel=([^)]+)\)$"
 )
@@ -252,25 +237,20 @@ def validate_signing_and_notarization_claims(
     return errors
 
 
-def _compute_normal_deps_fingerprint(normal_deps: list[dict[str, object]]) -> str:
-    lines = [
-        f"{d.get('name', '')}=={d.get('version', '')}=={d.get('cargo_lock_checksum', '')}"
-        for d in sorted(
-            normal_deps,
-            key=lambda x: (str(x.get("name", "")), str(x.get("version", ""))),
-        )
-    ]
-    return hashlib.sha256(("\n".join(lines) + "\n").encode("utf-8")).hexdigest()
-
-
 def validate_third_party_notices(
     manifest: dict[str, object],
     app_path: pathlib.Path,
     repo_third_party_dir: pathlib.Path,
     cargo_lock_path: pathlib.Path,
+    verify_cargo_tree: bool = False,
 ) -> list[str]:
-    """Phase 1 strict verification of bundled third-party OSS inventory, verbatim license texts,
-    all 7 embedded assets, Rust toolchain notices, and Cargo.lock version/checksum consistency."""
+    """Phase 1 strict verification of bundled third-party OSS notices.
+
+    Enforces manifest-to-bundle-to-repo byte equality AND delegates authoritative
+    reconciliation against `Cargo.lock`, `scripts/third_party_pinned_sources.json`,
+    and live `rustc -vV`/sysroot to the shared validator in
+    `scripts/generate_third_party_notices.py`.
+    """
     errors: list[str] = []
 
     artifacts = manifest.get("artifacts")
@@ -335,7 +315,6 @@ def validate_third_party_notices(
             f"does not match len(bundled_files) ({len(expected_bundled_rels)})"
         )
 
-    # Check every bundled third-party file against manifest SHA-256, repo third_party/, and private-path ban
     if not repo_third_party_dir.is_dir():
         errors.append(f"Repo third_party directory missing: {repo_third_party_dir}")
 
@@ -350,10 +329,6 @@ def validate_third_party_notices(
                 f"bundled third_party file SHA-256 mismatch vs manifest for {rel!r}: "
                 f"actual={actual_sha}, manifest={expected_sha!r}"
             )
-        txt = raw.decode("utf-8", errors="replace")
-        for forbidden in ("/Users/", "/home/", "/tmp/"):
-            if forbidden in txt:
-                errors.append(f"bundled third_party file {rel!r} contains forbidden local path {forbidden!r}")
         if repo_third_party_dir.is_dir():
             rp = repo_third_party_dir / rel
             if not rp.is_file():
@@ -375,7 +350,6 @@ def validate_third_party_notices(
                 f"repo third_party files missing from bundled app: {missing_from_bundle[:5]}"
             )
 
-    # Parse bundled inventory.json & THIRD_PARTY_NOTICES.md
     inv_path = bundled_tp_dir / "inventory.json"
     notices_path = bundled_tp_dir / "THIRD_PARTY_NOTICES.md"
     if not inv_path.is_file():
@@ -383,9 +357,8 @@ def validate_third_party_notices(
         return errors
     if not notices_path.is_file():
         errors.append("Bundled Contents/Resources/third_party/THIRD_PARTY_NOTICES.md is missing")
-    else:
-        if sha256_file(notices_path) != tp_meta.get("notices_sha256"):
-            errors.append("manifest field 'third_party.notices_sha256' does not match bundled THIRD_PARTY_NOTICES.md")
+    elif sha256_file(notices_path) != tp_meta.get("notices_sha256"):
+        errors.append("manifest field 'third_party.notices_sha256' does not match bundled THIRD_PARTY_NOTICES.md")
 
     if sha256_file(inv_path) != tp_meta.get("inventory_sha256"):
         errors.append("manifest field 'third_party.inventory_sha256' does not match bundled inventory.json")
@@ -399,175 +372,38 @@ def validate_third_party_notices(
         errors.append("Bundled third_party/inventory.json must be a JSON object")
         return errors
 
-    # Verify inventory['files'] internal hash table matches actual bundled files
-    inv_files = inv.get("files")
-    if not isinstance(inv_files, dict) or not inv_files:
-        errors.append("bundled third_party/inventory.json missing non-empty 'files' map")
-    else:
-        for rel, fmeta in sorted(inv_files.items()):
-            bp = bundled_tp_dir / rel
-            if not bp.is_file():
-                errors.append(f"bundled third_party file declared in inventory.json is missing: {rel}")
-            elif not isinstance(fmeta, dict) or sha256_file(bp) != fmeta.get("sha256"):
-                errors.append(f"bundled third_party file SHA-256 mismatch vs inventory.json: {rel}")
-
-    # Verify normal_dependencies against Cargo.lock (catches version or checksum drift!)
-    normal_deps = inv.get("normal_dependencies")
-    if not isinstance(normal_deps, list) or len(normal_deps) == 0:
-        errors.append("bundled third_party/inventory.json missing non-empty 'normal_dependencies'")
-    else:
-        if len(normal_deps) != tp_meta.get("normal_dependencies_count"):
+    # Cross-check manifest summary counters & fingerprint against bundled inventory.json
+    if tp_meta.get("cargo_lock_normal_deps_sha256") != inv.get("cargo_lock_normal_deps_sha256"):
+        errors.append(
+            f"manifest third_party.cargo_lock_normal_deps_sha256 mismatch vs bundled inventory.json"
+        )
+    inv_summary = inv.get("summary") if isinstance(inv.get("summary"), dict) else {}
+    for k in (
+        "normal_dependencies_count",
+        "embedded_assets_count",
+        "rust_toolchain_rlibs_count",
+        "license_text_gaps_count",
+    ):
+        if tp_meta.get(k) != inv_summary.get(k):
             errors.append(
-                f"third_party.normal_dependencies_count mismatch: manifest={tp_meta.get('normal_dependencies_count')!r}, inventory={len(normal_deps)}"
+                f"manifest field 'third_party.{k}' ({tp_meta.get(k)!r}) does not match bundled inventory summary ({inv_summary.get(k)!r})"
             )
-        recomputed_fp = _compute_normal_deps_fingerprint(normal_deps)
-        if inv.get("cargo_lock_normal_deps_sha256") != recomputed_fp:
-            errors.append(
-                f"bundled inventory.json cargo_lock_normal_deps_sha256 mismatch: recorded={inv.get('cargo_lock_normal_deps_sha256')!r}, recomputed={recomputed_fp!r}"
-            )
-        if tp_meta.get("cargo_lock_normal_deps_sha256") != recomputed_fp:
-            errors.append(
-                f"manifest third_party.cargo_lock_normal_deps_sha256 mismatch: manifest={tp_meta.get('cargo_lock_normal_deps_sha256')!r}, recomputed={recomputed_fp!r}"
-            )
+    man_tc_files = tp_meta.get("toolchain_notice_files")
+    if not isinstance(man_tc_files, list) or "toolchain/COPYRIGHT-library.html" not in man_tc_files:
+        errors.append("manifest field 'third_party.toolchain_notice_files' missing 'toolchain/COPYRIGHT-library.html'")
 
-        if not cargo_lock_path.is_file():
-            errors.append(f"Cargo.lock missing for third-party reconciliation: {cargo_lock_path}")
-        else:
-            try:
-                lock_data = tomllib.loads(cargo_lock_path.read_text(encoding="utf-8"))
-                lock_pkgs = {
-                    (pkg["name"], pkg["version"]): pkg.get("checksum", "")
-                    for pkg in lock_data.get("package", [])
-                    if isinstance(pkg, dict) and "name" in pkg and "version" in pkg
-                }
-            except Exception as exc:
-                errors.append(f"Failed to parse Cargo.lock at {cargo_lock_path}: {exc}")
-                lock_pkgs = None
-
-            if lock_pkgs is not None:
-                for dep in normal_deps:
-                    if not isinstance(dep, dict):
-                        errors.append("Invalid non-object entry in inventory.json normal_dependencies")
-                        continue
-                    d_name = dep.get("name")
-                    d_ver = dep.get("version")
-                    d_cs = dep.get("cargo_lock_checksum")
-                    key = (d_name, d_ver)
-                    if key not in lock_pkgs:
-                        errors.append(
-                            f"Cargo.lock version drift: inventory crate {d_name} {d_ver} not found in Cargo.lock"
-                        )
-                    elif lock_pkgs[key] != d_cs:
-                        errors.append(
-                            f"Cargo.lock checksum drift for {d_name} {d_ver}: "
-                            f"inventory={d_cs!r}, Cargo.lock={lock_pkgs[key]!r}"
-                        )
-                    for lf in dep.get("license_files", []):
-                        if not isinstance(lf, dict):
-                            errors.append(f"Invalid license_files entry for {d_name} {d_ver}")
-                            continue
-                        bp = bundled_tp_dir / str(lf.get("bundled_path", ""))
-                        if not bp.is_file():
-                            errors.append(
-                                f"Missing bundled license file for {d_name} {d_ver}: {lf.get('bundled_path')!r}"
-                            )
-                        elif sha256_file(bp) != lf.get("sha256"):
-                            errors.append(
-                                f"Bundled license SHA-256 mismatch for {d_name} {d_ver}: {lf.get('bundled_path')!r}"
-                            )
-
-    # Verify all 7 required embedded assets are present with valid SHA-256 and bundled license files
-    assets = inv.get("embedded_assets")
-    if not isinstance(assets, list):
-        errors.append("bundled third_party/inventory.json missing 'embedded_assets' list")
-    else:
-        if len(assets) != tp_meta.get("embedded_assets_count"):
-            errors.append(
-                f"third_party.embedded_assets_count mismatch: manifest={tp_meta.get('embedded_assets_count')!r}, inventory={len(assets)}"
-            )
-        asset_by_key = {
-            (a.get("crate"), a.get("asset_path")): a
-            for a in assets
-            if isinstance(a, dict)
-        }
-        missing_assets = sorted(REQUIRED_EMBEDDED_ASSETS - set(asset_by_key.keys()))
-        if missing_assets:
-            errors.append(
-                f"bundled third_party/inventory.json omits required embedded asset(s): {missing_assets}"
-            )
-        for key in sorted(REQUIRED_EMBEDDED_ASSETS):
-            a = asset_by_key.get(key)
-            if a is None:
-                continue
-            asha = a.get("sha256")
-            if not isinstance(asha, str) or not SHA256_64_RE.match(asha):
-                errors.append(f"embedded asset {key} has invalid sha256: {asha!r}")
-            alics = a.get("license_files")
-            if not isinstance(alics, list) or len(alics) == 0:
-                errors.append(f"embedded asset {key} missing license_files entries")
-            else:
-                for lf in alics:
-                    bp = bundled_tp_dir / str(lf.get("bundled_path", ""))
-                    if not bp.is_file():
-                        errors.append(f"embedded asset {key} missing bundled license file: {lf.get('bundled_path')!r}")
-                    elif sha256_file(bp) != lf.get("sha256"):
-                        errors.append(f"embedded asset {key} license SHA-256 mismatch: {lf.get('bundled_path')!r}")
-
-    # Verify Rust toolchain / stdlib notice & 10 linked toolchain rlibs
-    tc = inv.get("rust_toolchain")
-    if not isinstance(tc, dict) or len(tc) == 0:
-        errors.append("bundled third_party/inventory.json missing 'rust_toolchain' notice object")
-    else:
-        rlibs = tc.get("linked_rlibs")
-        if rlibs != REQUIRED_TOOLCHAIN_RLIBS:
-            errors.append(
-                f"bundled third_party/inventory.json rust_toolchain.linked_rlibs mismatch: got {rlibs!r}"
-            )
-        clib = tc.get("copyright_library_file")
-        if not isinstance(clib, dict) or not clib.get("bundled_path"):
-            errors.append("bundled third_party/inventory.json missing rust_toolchain.copyright_library_file")
-        else:
-            cp = bundled_tp_dir / str(clib["bundled_path"])
-            if not cp.is_file():
-                errors.append(f"missing bundled Rust toolchain notice file: {clib['bundled_path']!r}")
-            elif sha256_file(cp) != clib.get("sha256"):
-                errors.append(f"Rust toolchain notice SHA-256 mismatch: {clib['bundled_path']!r}")
-        slics = tc.get("sysroot_license_files")
-        if not isinstance(slics, list) or len(slics) < 5:
-            errors.append("bundled third_party/inventory.json rust_toolchain.sysroot_license_files incomplete")
-        else:
-            slic_names = {sl.get("name") for sl in slics if isinstance(sl, dict)}
-            for must_have in ("Apache-2.0.txt", "MIT.txt", "Unicode-3.0.txt"):
-                if must_have not in slic_names:
-                    errors.append(f"rust_toolchain.sysroot_license_files missing {must_have!r}")
-            for sl in slics:
-                if not isinstance(sl, dict):
-                    continue
-                sp = bundled_tp_dir / str(sl.get("bundled_path", ""))
-                if not sp.is_file():
-                    errors.append(f"missing bundled Rust sysroot license file: {sl.get('bundled_path')!r}")
-                elif sha256_file(sp) != sl.get("sha256"):
-                    errors.append(f"Rust sysroot license SHA-256 mismatch: {sl.get('bundled_path')!r}")
-
-        man_tc_files = tp_meta.get("toolchain_notice_files")
-        if not isinstance(man_tc_files, list) or "toolchain/COPYRIGHT-library.html" not in man_tc_files:
-            errors.append("manifest field 'third_party.toolchain_notice_files' missing 'toolchain/COPYRIGHT-library.html'")
-
-    # Verify explicit exclusion of external Android SDK / system images / Google Play GMS
-    excl = inv.get("excluded_external_components")
-    if not isinstance(excl, list) or len(excl) == 0:
-        errors.append("bundled third_party/inventory.json missing 'excluded_external_components'")
-    else:
-        joined_excl = " ".join(
-            f"{e.get('component', '')} {e.get('reason', '')}"
-            for e in excl
-            if isinstance(e, dict)
-        ).lower()
-        for required_term in ("android sdk", "system image", "google play"):
-            if required_term not in joined_excl:
-                errors.append(
-                    f"bundled third_party/inventory.json excluded_external_components missing explicit exclusion for {required_term!r}"
-                )
+    # Shared authoritative validation against Cargo.lock, scripts/third_party_pinned_sources.json,
+    # and live rustc -vV/sysroot (blocks synchronized multi-file tampering!)
+    errors.extend(
+        tp_notices.verify_third_party_directory(
+            third_party_dir=bundled_tp_dir,
+            repo_root=REPO_ROOT,
+            cargo_lock_path=cargo_lock_path,
+            pinned_sources_path=DEFAULT_PINNED_SOURCES,
+            verify_cargo_tree=verify_cargo_tree,
+            verify_rustc_live=True,
+        )
+    )
 
     return errors
 
@@ -895,13 +731,14 @@ def verify_static_phase(
     )
 
     # Validate bundled third-party OSS inventory, verbatim license texts, 7 embedded assets,
-    # Rust toolchain notices, and Cargo.lock version/checksum consistency (ZERO binary execution!)
+    # Rust toolchain notices, pinned upstream sources, and Cargo.lock consistency (ZERO binary execution!)
     errors.extend(
         validate_third_party_notices(
             manifest=manifest,
             app_path=app_path,
             repo_third_party_dir=repo_third_party_dir,
             cargo_lock_path=cargo_lock_path,
+            verify_cargo_tree=verify_cargo_meta,
         )
     )
 
@@ -1812,13 +1649,19 @@ exit 0
 
     def test_negative_tampered_notarization_detail_single_field_zero_exec(self) -> None:
         # Only tamper notarization_detail while keeping all *_status fields and all other files valid
-        bad = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-        bad["signing_and_notarization"]["notarization_detail"] = "Apple notarization was successful."
-        errs = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad))
-        self.assertTrue(
-            any("signing_and_notarization.notarization_detail" in e for e in errs),
-            errs,
-        )
+        for forged in (
+            "Apple notarization was successful.",
+            "Apple notarization succeeded for both artifacts.",
+        ):
+            with self.subTest(notarization_detail=forged):
+                self._write_manifest()
+                bad = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+                bad["signing_and_notarization"]["notarization_detail"] = forged
+                errs = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad))
+                self.assertTrue(
+                    any("signing_and_notarization.notarization_detail" in e for e in errs),
+                    errs,
+                )
 
     def test_negative_tampered_app_signature_detail_single_field_zero_exec(self) -> None:
         # Only tamper app_signature_detail while keeping all *_status fields and all other files valid
@@ -2166,6 +2009,79 @@ exit 0
             )
         self.assertTrue(any("Cargo.lock version drift" in e for e in errs_ver), errs_ver)
         self.assertFalse(self.canary_file.exists(), "binary must NEVER run on Cargo.lock version drift")
+
+    def _mutate_both_third_party_and_resync_all(self, mutator) -> list[str]:
+        """Synchronized tamper helper: mutates BOTH repo_third_party and bundled_third_party,
+        re-renders THIRD_PARTY_NOTICES.md, updates inventory['files'], re-signs .app ad-hoc,
+        updates build-manifest.json hashes, and runs end-to-end verification asserting 0 exec."""
+        for tp_dir in (self.repo_third_party, self.bundled_third_party):
+            inv_path = tp_dir / "inventory.json"
+            inv = json.loads(inv_path.read_text(encoding="utf-8"))
+            mutator(inv)
+            md = tp_notices.render_notices_markdown(inv).encode("utf-8")
+            (tp_dir / "THIRD_PARTY_NOTICES.md").write_bytes(md)
+            inv["files"]["THIRD_PARTY_NOTICES.md"] = {
+                "size_bytes": len(md),
+                "sha256": tp_notices.sha256_bytes(md),
+            }
+            inv_path.write_text(json.dumps(inv, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        self._resign_and_sync_manifest()
+        with self._mock_provenance_ok():
+            errs = verify_bundle_end_to_end(
+                self.dmg_path, self.manifest_path, self.mount_dir, self.repo_license,
+                self.COMMIT_VALID, True, verify_dmg_cmd=False, verify_cargo_meta=False,
+                repo_third_party_dir=self.repo_third_party, cargo_lock_path=self.cargo_lock,
+            )
+        self.assertFalse(self.canary_file.exists(), "binary must NEVER run when authoritative third-party check fails")
+        return errs
+
+    def test_negative_third_party_synced_fake_asset_version_99_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            inv["embedded_assets"][0]["version"] = "99.99.99"
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(any("99.99.99" in e and "version" in e for e in errs), errs)
+
+    def test_negative_third_party_forged_objc2_vcs_and_url_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            dep = next(d for d in inv["normal_dependencies"] if d["name"] == "objc2" and d["version"] == "0.6.5")
+            dep["vcs_sha1"] = "0" * 40
+            dep["license_files"][0]["source_url"] = "https://example.org/fake"
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(any("vcs_sha1" in e for e in errs), errs)
+        self.assertTrue(any("source_url" in e for e in errs), errs)
+
+    def test_negative_third_party_deleted_objc2_upstream_ref_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            dep = next(d for d in inv["normal_dependencies"] if d["name"] == "objc2" and d["version"] == "0.6.5")
+            dep["license_files"] = []
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(any("upstream license_files set mismatch" in e for e in errs), errs)
+
+    def test_negative_third_party_zeroed_gaps_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            inv["license_text_gaps"] = []
+            inv["summary"]["license_text_gaps_count"] = 0
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(any("license_text_gaps" in e for e in errs), errs)
+
+    def test_negative_third_party_cleared_font_mapping_relabeled_mit_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            inv["embedded_assets"][0].update(version="9.9.9", license_files=[], license_expression="MIT")
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(any("license_expression mismatch" in e for e in errs), errs)
+        self.assertTrue(any("missing license_files entries" in e for e in errs), errs)
+
+    def test_negative_third_party_forged_rustc_commit_resigned_zero_exec(self) -> None:
+        def mutate(inv: dict) -> None:
+            inv["rust_toolchain"]["rustc_commit_hash"] = "0" * 40
+
+        errs = self._mutate_both_third_party_and_resync_all(mutate)
+        self.assertTrue(any("rustc_commit_hash" in e for e in errs), errs)
 
 
 def main(argv: list[str]) -> int:

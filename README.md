@@ -27,13 +27,15 @@
 cargo check --locked --offline
 cargo test --locked --offline
 
-# 2. 離線核對啟動器第三方開源聲明與 Cargo.lock 一致性
+# 2. 離線核對啟動器第三方開源聲明與 Cargo.lock／固定上游來源清單一致性，並執行生成器自檢（10 項正反例，含損毀快取、同步假版本與偽造 VCS/URL/rustc）
+# （離線重建／核對前置：本機 CARGO_HOME 須已含 Cargo.lock 鎖定套件快取、本機 rustc sysroot 具備 COPYRIGHT-library.html 與 licenses/，以及與 scripts/third_party_pinned_sources.json 相符之上游原文快取）
 python3 scripts/generate_third_party_notices.py --check
+python3 scripts/generate_third_party_notices.py --test
 
 # 3. 建置原生 MandroiPlayer.app、單一 MandroiPlayer.dmg 與本機版本追溯清單（輸出於 dist/）
 ./scripts/build_dmg.sh
 
-# 4. 執行驗證器自檢（含 40 項獨立負例與正例測試，涵蓋共用簽章／公證規格完整相等與單欄竄改零執行防線、第三方開源聲明/7 項內嵌資源/Rust 工具鏈/Cargo.lock 漂移零執行防線、無效/空 manifest 零執行、--probe-runtime 單值鍵與元件一致性契約、掛載來源、截短授權與缺件畫面逾時）
+# 4. 執行驗證器自檢（含 46 項獨立負例與正例測試，涵蓋共用簽章／公證規格完整相等與單欄竄改零執行防線、共用權威第三方核對／同步假版本 99.99.99／偽造 objc2 VCS 與 URL／刪除上游引用／清零缺口／清空字型映射／偽造 rustc commit／Cargo.lock 漂移零執行防線、無效/空 manifest 零執行、--probe-runtime 單值鍵與元件一致性契約、掛載來源、截短授權與缺件畫面逾時）
 python3 scripts/verify_dmg_bundle.py --test
 
 # 5. 嚴格兩階段驗證 DMG（hdiutil verify、掛載來源、codesign 實檔簽章核對、共用規格之 .app/.dmg 簽章與本機流程未公證宣告完整比對、完整 LICENSE 與 third_party 逐檔 SHA-256 及 Cargo.lock 比對、manifest/Info.plist/執行檔 SHA-256 與 commit 核對，全通過後才執行極簡 Finder PATH 探測與缺件 GUI --screenshot 檢查）
@@ -64,7 +66,7 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
 ## 5. 授權與第三方邊界
 
 - **自有原始碼授權**：本專案自有原始碼採 **MIT License**，完整授權條文見根目錄 [LICENSE](LICENSE)（打包產出之 `MandroiPlayer.app/Contents/Resources/LICENSE` 亦隨附此自有授權文字）。
-- **啟動器第三方開源聲明與隨附原文**：[third_party/THIRD_PARTY_NOTICES.md](third_party/THIRD_PARTY_NOTICES.md) 與 [third_party/inventory.json](third_party/inventory.json)（以及 `third_party/licenses/`、`third_party/toolchain/`，打包時完整複製入 `MandroiPlayer.app/Contents/Resources/third_party/` 並納入 `codesign` 封裝與 `build-manifest.json` 雜湊核對）涵蓋 `aarch64-apple-darwin` release 啟動器之 116 個鎖定一般依賴套件、7 項內嵌資源（4 個字型、1 個 `eframe` 圖示與 2 個 `egui_glow` 着色器）以及 Rust 標準函式庫／工具鏈聲明。上游鎖定版本缺乏完整獨立原文者（如 `dispatch 0.2.0` 無上游 LICENSE 檔、以及部分較新 `objc2` 版本僅附 `LICENSE.md` 摘要）已誠實列為公開發布阻塞項，絕不猜測版權人或編造聲明。
+- **啟動器第三方開源聲明與隨附原文**：[third_party/THIRD_PARTY_NOTICES.md](third_party/THIRD_PARTY_NOTICES.md)、[third_party/inventory.json](third_party/inventory.json)（對應獨立權威來源鎖 [scripts/third_party_pinned_sources.json](scripts/third_party_pinned_sources.json)，以及 `third_party/licenses/`、`third_party/toolchain/`，打包時於 `codesign` 前完整複製入 `MandroiPlayer.app/Contents/Resources/third_party/` 共 103 檔並納入 `build-manifest.json` 雜湊核對）涵蓋 `aarch64-apple-darwin` release 啟動器之 116 個鎖定一般依賴套件（含 AccessKit 鎖定版本 `AUTHORS` 與 `LICENSE.chromium` 原始署名）、7 項內嵌資源（4 個字型含 TTF 內嵌版權聲明、1 個 `eframe` 圖示與 2 個 `egui_glow` 着色器）以及 Rust 標準函式庫／工具鏈聲明。清冊清楚區分「宣告 SPDX 原式（`OR`/`AND`）」與「實際選用條款（`chosen_license`）」，並明確區分「逐字授權原文（`verbatim-license`）」、「上游作者名單（`upstream-authors`）」、「上游摘要（`upstream-summary`）」與「通用範本（`generic-template`，本專案絕不以範本偽造上游原文）」。上游鎖定版本缺乏獨立全文者（`dispatch 0.2.0` 無上游 LICENSE 檔、7 個較新 `objc2` 鎖定套件僅附 `LICENSE.md` 摘要）已誠實列為公開發布阻塞項，絕不將套件作者推定為版權人或借用別版署名。
 - **第三方元件授權邊界**：**MIT 僅適用於 MandroiPlayer 自有原始碼**，且上述 `third_party/` 聲明**僅涵蓋 MandroiPlayer 啟動器自身之開源依賴與內嵌資源**；**絕不適用亦不涵蓋**任何未打包之外部元件——包括本機開發環境 Android SDK / Emulator / ADB、Android 系統映像、Google Play 商店（`com.android.vending`）與 Google Play 服務（`com.google.android.gms` / GMS）。上述外部元件各自受其原有授權與服務條款拘束。
 
 ## 6. 相關文件

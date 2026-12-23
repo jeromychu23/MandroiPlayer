@@ -50,7 +50,7 @@
 
 ## 4. 明確邊界結論（本機開發原型 vs. 公開發布）
 
-- **自有原始碼授權與啟動器第三方開源聲明範圍**：MandroiPlayer 自有原始碼採 **MIT License**（詳見 [LICENSE](../LICENSE) 與 `MandroiPlayer.app/Contents/Resources/LICENSE`）；啟動器本身所連結之 116 個鎖定一般依賴套件、7 項內嵌資源（4 個字型、`eframe` 預設圖示與 2 個 `egui_glow` 着色器）及 Rust 標準函式庫／工具鏈聲明均收錄於 [third_party/THIRD_PARTY_NOTICES.md](../third_party/THIRD_PARTY_NOTICES.md) 與 [third_party/inventory.json](../third_party/inventory.json)，並隨附打包進 `MandroiPlayer.app/Contents/Resources/third_party/`。**MIT 僅適用於 MandroiPlayer 自有原始碼，上述第三方開源聲明亦僅涵蓋啟動器自身開源依賴，絕不適用於亦不涵蓋外部 Android SDK / Emulator / ADB、Android 系統映像或 Google Play / GMS**。
+- **自有原始碼授權與啟動器第三方開源聲明範圍**：MandroiPlayer 自有原始碼採 **MIT License**（詳見 [LICENSE](../LICENSE) 與 `MandroiPlayer.app/Contents/Resources/LICENSE`）；啟動器本身所連結之 116 個鎖定一般依賴套件（含 AccessKit 鎖定版本 `AUTHORS` 與 `LICENSE.chromium` 原始署名）、7 項內嵌資源（4 個字型含 TTF 內嵌版權聲明、`eframe` 預設圖示與 2 個 `egui_glow` 着色器）及 Rust 標準函式庫／工具鏈聲明均依獨立權威來源鎖 [scripts/third_party_pinned_sources.json](../scripts/third_party_pinned_sources.json) 收錄於 [third_party/THIRD_PARTY_NOTICES.md](../third_party/THIRD_PARTY_NOTICES.md) 與 [third_party/inventory.json](../third_party/inventory.json)，並隨附打包進 `MandroiPlayer.app/Contents/Resources/third_party/`（共 103 檔）。清冊清楚區分「上游摘要（`upstream-summary`）」、「實際選用條款（`chosen_license`）」與「通用範本（`generic-template`，不偽造替代原文）」，且離線重驗須具備本機 Cargo crate 快取、rustc sysroot 與符合權威雜湊之上游原文快取。**MIT 僅適用於 MandroiPlayer 自有原始碼，上述第三方開源聲明亦僅涵蓋啟動器自身開源依賴，絕不適用於亦不涵蓋外部 Android SDK / Emulator / ADB、Android 系統映像或 Google Play / GMS**。
 - **已驗證（本機開發原型）**：單一 DMG 封裝與掛載、Finder 極簡 `PATH` 冷啟動探測、隔離裝置首次建立與重開、安全目標辨識與多裝置隔離、真實開機／HOME／Google Play 商店與服務就緒檢查、開啟 Play 商店前景驗證、安全關機與異常殘留復原。
 - **未通過／阻塞（非 P0 放行，不可現在發布 GitHub Release）**：
   1. 全新乾淨 Mac 零依賴（免預裝 SDK）直接啟動含 Google Play 之合法 runtime 仍受限於 Google Play / GMS 與系統映像授權，**尚未解決**。
