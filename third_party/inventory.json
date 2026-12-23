@@ -1,14 +1,21 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "scope": "MandroiPlayer macOS arm64 release launcher binary open-source dependencies, embedded assets, and Rust toolchain notices only.",
   "own_source_license": "MIT",
   "target_triple": "aarch64-apple-darwin",
+  "pinned_sources_manifest": "scripts/third_party_pinned_sources.json",
+  "license_role_definitions": {
+    "verbatim-license": "Verbatim full license text obtained directly from the verified .crate archive or the exact locked upstream VCS commit.",
+    "upstream-authors": "Verbatim upstream AUTHORS attribution file from the exact locked upstream VCS commit (paired with license texts that reference AUTHORS for copyright purposes).",
+    "upstream-summary": "Verbatim upstream LICENSE.md summary file from the exact locked VCS commit; NOT a standalone full license text and explicitly tracked in license_text_gaps.",
+    "generic-template": "Standard SPDX reference template without upstream-specific copyright line (NOT fabricated or substituted as upstream verbatim text in this repository)."
+  },
   "cargo_lock_normal_deps_sha256": "46c4e5aba0b354836cd87dc82e39aa5f685ddeca1301236de5d5f4eb212acc29",
   "summary": {
     "normal_dependencies_count": 116,
     "embedded_assets_count": 7,
     "rust_toolchain_rlibs_count": 10,
-    "deduplicated_crate_license_files_count": 94,
+    "deduplicated_crate_license_files_count": 95,
     "license_text_gaps_count": 8
   },
   "excluded_external_components": [
@@ -43,65 +50,73 @@
       "name": "dispatch",
       "version": "0.2.0",
       "spdx": "MIT",
+      "chosen_license": "MIT",
       "status": "upstream-missing",
       "source_url": "https://github.com/SSheldon/rust-dispatch/tree/82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748",
-      "note": "Cargo.toml declares license='MIT' and authors=['Steven Sheldon'], but neither the published .crate archive nor upstream github.com/SSheldon/rust-dispatch (at locked commit 82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748 or default branch) contains any LICENSE or COPYRIGHT file; no text fabricated."
+      "note": "Cargo.toml declares license='MIT' and authors=['Steven Sheldon'], but neither the published .crate archive nor locked upstream commit 82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748 contains any LICENSE or COPYRIGHT file; Cargo authors are not assumed to be copyright holders and no text is fabricated."
     },
     {
       "name": "dispatch2",
       "version": "0.3.1",
       "spdx": "Zlib OR Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "status": "upstream-summary-only",
       "source_url": "https://github.com/madsmtm/objc2/tree/8852b424193ca41602281b3d7540d7c8ed51e49a",
-      "note": "Upstream repo at locked commit provides LICENSE.md (SPDX links + Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files."
+      "note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files; no copyright holder guessed or borrowed from older commits."
     },
     {
       "name": "objc2",
       "version": "0.6.5",
       "spdx": "MIT",
+      "chosen_license": "MIT",
       "status": "upstream-summary-only",
       "source_url": "https://github.com/madsmtm/objc2/tree/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df",
-      "note": "Upstream repo at locked commit provides LICENSE.md (SPDX links + Apple Xcode SDK notice) without a standalone full MIT text file."
+      "note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without a standalone full MIT text file; no copyright holder guessed or borrowed from older commits."
     },
     {
       "name": "objc2-app-kit",
       "version": "0.3.2",
       "spdx": "Zlib OR Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "status": "upstream-summary-only",
       "source_url": "https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
-      "note": "Upstream repo at locked commit provides LICENSE.md (SPDX links + Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files."
+      "note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files; no copyright holder guessed or borrowed from older commits."
     },
     {
       "name": "objc2-core-foundation",
       "version": "0.3.2",
       "spdx": "Zlib OR Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "status": "upstream-summary-only",
       "source_url": "https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
-      "note": "Upstream repo at locked commit provides LICENSE.md (SPDX links + Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files."
+      "note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files; no copyright holder guessed or borrowed from older commits."
     },
     {
       "name": "objc2-core-graphics",
       "version": "0.3.2",
       "spdx": "Zlib OR Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "status": "upstream-summary-only",
       "source_url": "https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
-      "note": "Upstream repo at locked commit provides LICENSE.md (SPDX links + Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files."
+      "note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files; no copyright holder guessed or borrowed from older commits."
     },
     {
       "name": "objc2-encode",
       "version": "4.1.0",
       "spdx": "MIT",
+      "chosen_license": "MIT",
       "status": "upstream-summary-only",
       "source_url": "https://github.com/madsmtm/objc2/tree/8d214f5477365ffcbcbb7de058c86ed9a518efb7",
-      "note": "Upstream repo at locked commit provides LICENSE.md (SPDX links + Apple Xcode SDK notice) without a standalone full MIT text file."
+      "note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without a standalone full MIT text file; no copyright holder guessed or borrowed from older commits."
     },
     {
       "name": "objc2-foundation",
       "version": "0.3.2",
       "spdx": "MIT",
+      "chosen_license": "MIT",
       "status": "upstream-summary-only",
       "source_url": "https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
-      "note": "Upstream repo at locked commit provides LICENSE.md (SPDX links + Apple Xcode SDK notice) without a standalone full MIT text file."
+      "note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without a standalone full MIT text file; no copyright holder guessed or borrowed from older commits."
     }
   ],
   "embedded_assets": [
@@ -113,6 +128,7 @@
       "size_bytes": 309408,
       "sha256": "15f55cc0c85a2988d2b4b3a8cdb5d77fdfbaf319e1bb5309d725db9818fb7125",
       "license_expression": "MIT AND Bitstream-Vera",
+      "chosen_license": "MIT AND Bitstream-Vera",
       "license_files": [
         {
           "source_path": "fonts/Hack-Regular.txt",
@@ -120,7 +136,8 @@
           "sha256": "47c0cccbeec7e8614548cc485588b28149e7874188df5f41b36efebcee285c87"
         }
       ],
-      "notes": "Embedded monospace font bundled by epaint_default_fonts via include_bytes!."
+      "notes": "Embedded monospace font bundled by epaint_default_fonts via include_bytes!.",
+      "embedded_copyright_notice": "Copyright (c) 2018 Source Foundry Authors / Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved."
     },
     {
       "crate": "epaint_default_fonts",
@@ -130,6 +147,7 @@
       "size_bytes": 317864,
       "sha256": "3a706840d2f888b83c184f7d41900dbaa0151a806c4d130cc88539d53fedef0a",
       "license_expression": "MIT",
+      "chosen_license": "MIT",
       "license_files": [
         {
           "source_path": "fonts/emoji-icon-font-mit-license.txt",
@@ -137,7 +155,8 @@
           "sha256": "b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1"
         }
       ],
-      "notes": "Embedded emoji icon font bundled by epaint_default_fonts via include_bytes!."
+      "notes": "Embedded emoji icon font bundled by epaint_default_fonts via include_bytes!.",
+      "embedded_copyright_notice": "None embedded in TTF name ID 0; see fonts/emoji-icon-font-mit-license.txt."
     },
     {
       "crate": "epaint_default_fonts",
@@ -147,6 +166,7 @@
       "size_bytes": 418804,
       "sha256": "415dc6290378574135b64c808dc640c1df7531973290c4970c51fdeb849cb0c5",
       "license_expression": "OFL-1.1",
+      "chosen_license": "OFL-1.1",
       "license_files": [
         {
           "source_path": "fonts/OFL.txt",
@@ -154,7 +174,8 @@
           "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
         }
       ],
-      "notes": "Embedded Noto Emoji font bundled by epaint_default_fonts via include_bytes!."
+      "notes": "Embedded Noto Emoji font bundled by epaint_default_fonts via include_bytes!.",
+      "embedded_copyright_notice": "Copyright 2013 Google Inc. All Rights Reserved."
     },
     {
       "crate": "epaint_default_fonts",
@@ -164,6 +185,7 @@
       "size_bytes": 361676,
       "sha256": "80307b8da7649aa4ee4d484b232140e3ce1ec0ca093073d3c53c8f5a5ced7a70",
       "license_expression": "Ubuntu-font-1.0",
+      "chosen_license": "Ubuntu-font-1.0",
       "license_files": [
         {
           "source_path": "fonts/UFL.txt",
@@ -171,7 +193,8 @@
           "sha256": "2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002"
         }
       ],
-      "notes": "Embedded Ubuntu Light font bundled by epaint_default_fonts via include_bytes!."
+      "notes": "Embedded Ubuntu Light font bundled by epaint_default_fonts via include_bytes!.",
+      "embedded_copyright_notice": "Copyright 2011 Canonical Ltd. Licensed under the Ubuntu Font Licence 1.0"
     },
     {
       "crate": "eframe",
@@ -181,6 +204,7 @@
       "size_bytes": 17166,
       "sha256": "31bbc7de655ccdf16efb6adb9959b5c6b9318befa0cdae88499b072549a55e3f",
       "license_expression": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "license_files": [
         {
           "source_path": "LICENSE-APACHE",
@@ -203,6 +227,7 @@
       "size_bytes": 2186,
       "sha256": "477c71a2a26bbbf19a1d70f987181ee4f9cdd5b87255b0425236ac5f00821c6f",
       "license_expression": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "license_files": [
         {
           "source_path": "LICENSE-APACHE",
@@ -225,6 +250,7 @@
       "size_bytes": 610,
       "sha256": "6277354e9780d0b8e5fa5ba0b5725bff3e00f349f39249e09b914512dfff4c0b",
       "license_expression": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "license_files": [
         {
           "source_path": "LICENSE-APACHE",
@@ -301,6 +327,7 @@
       "name": "ab_glyph",
       "version": "0.2.33",
       "license": "Apache-2.0",
+      "chosen_license": "Apache-2.0",
       "repository": "https://github.com/alexheretic/ab-glyph",
       "crates_io_url": "https://crates.io/crates/ab_glyph/0.2.33",
       "cargo_lock_checksum": "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9",
@@ -310,6 +337,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/a6cba85bc92e0cff-LICENSE",
           "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
@@ -321,6 +349,7 @@
       "name": "ab_glyph_rasterizer",
       "version": "0.1.10",
       "license": "Apache-2.0",
+      "chosen_license": "Apache-2.0",
       "repository": "https://github.com/alexheretic/ab-glyph",
       "crates_io_url": "https://crates.io/crates/ab_glyph_rasterizer/0.1.10",
       "cargo_lock_checksum": "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618",
@@ -330,6 +359,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/a6cba85bc92e0cff-LICENSE",
           "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
@@ -341,6 +371,7 @@
       "name": "accesskit",
       "version": "0.17.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/AccessKit/accesskit",
       "crates_io_url": "https://crates.io/crates/accesskit/0.17.1",
       "cargo_lock_checksum": "d3d3b8f9bae46a948369bc4a03e815d4ed6d616bd00de4051133a5019dc31c5a",
@@ -350,6 +381,16 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "upstream-authors",
+          "source_path": "AUTHORS",
+          "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/AUTHORS",
+          "bundled_path": "licenses/3bab8c36f6a85657-AUTHORS",
+          "sha256": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+          "size_bytes": 346
+        },
+        {
+          "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE-APACHE",
           "bundled_path": "licenses/62c7a1e35f564068-LICENSE-APACHE",
@@ -358,6 +399,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE-MIT",
           "bundled_path": "licenses/23f18e03dc49df91-LICENSE-MIT",
@@ -366,18 +408,21 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.chromium",
           "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE.chromium",
           "bundled_path": "licenses/845022e0c1db1abb-LICENSE.chromium",
           "sha256": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308",
           "size_bytes": 1559
         }
-      ]
+      ],
+      "source_copyright_notice": "Copyright 2021 The AccessKit Authors (see AUTHORS); derived portions Copyright 2018 The Chromium Authors (BSD-style, see LICENSE.chromium)."
     },
     {
       "name": "accesskit_consumer",
       "version": "0.26.0",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/AccessKit/accesskit",
       "crates_io_url": "https://crates.io/crates/accesskit_consumer/0.26.0",
       "cargo_lock_checksum": "f47983a1084940ba9a39c077a8c63e55c619388be5476ac04c804cfbd1e63459",
@@ -387,6 +432,16 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "upstream-authors",
+          "source_path": "AUTHORS",
+          "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/AUTHORS",
+          "bundled_path": "licenses/3bab8c36f6a85657-AUTHORS",
+          "sha256": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+          "size_bytes": 346
+        },
+        {
+          "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE-APACHE",
           "bundled_path": "licenses/62c7a1e35f564068-LICENSE-APACHE",
@@ -395,6 +450,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE-MIT",
           "bundled_path": "licenses/23f18e03dc49df91-LICENSE-MIT",
@@ -403,18 +459,21 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.chromium",
           "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE.chromium",
           "bundled_path": "licenses/845022e0c1db1abb-LICENSE.chromium",
           "sha256": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308",
           "size_bytes": 1559
         }
-      ]
+      ],
+      "source_copyright_notice": "Copyright 2021 The AccessKit Authors (see AUTHORS); LICENSE.chromium retained from upstream workspace."
     },
     {
       "name": "accesskit_macos",
       "version": "0.18.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/AccessKit/accesskit",
       "crates_io_url": "https://crates.io/crates/accesskit_macos/0.18.1",
       "cargo_lock_checksum": "7329821f3bd1101e03a7d2e03bd339e3ac0dc64c70b4c9f9ae1949e3ba8dece1",
@@ -424,6 +483,16 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "upstream-authors",
+          "source_path": "AUTHORS",
+          "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/AUTHORS",
+          "bundled_path": "licenses/3bab8c36f6a85657-AUTHORS",
+          "sha256": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+          "size_bytes": 346
+        },
+        {
+          "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE-APACHE",
           "bundled_path": "licenses/62c7a1e35f564068-LICENSE-APACHE",
@@ -432,6 +501,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE-MIT",
           "bundled_path": "licenses/23f18e03dc49df91-LICENSE-MIT",
@@ -440,18 +510,21 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.chromium",
           "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE.chromium",
           "bundled_path": "licenses/845022e0c1db1abb-LICENSE.chromium",
           "sha256": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308",
           "size_bytes": 1559
         }
-      ]
+      ],
+      "source_copyright_notice": "Copyright 2022 The AccessKit Authors (see AUTHORS); LICENSE.chromium retained from upstream workspace."
     },
     {
       "name": "accesskit_winit",
       "version": "0.23.1",
       "license": "Apache-2.0",
+      "chosen_license": "Apache-2.0",
       "repository": "https://github.com/AccessKit/accesskit",
       "crates_io_url": "https://crates.io/crates/accesskit_winit/0.23.1",
       "cargo_lock_checksum": "6a6a48dad5530b6deb9fc7a52cc6c3bf72cdd9eb8157ac9d32d69f2427a5e879",
@@ -461,6 +534,16 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "upstream-authors",
+          "source_path": "AUTHORS",
+          "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/AUTHORS",
+          "bundled_path": "licenses/3bab8c36f6a85657-AUTHORS",
+          "sha256": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+          "size_bytes": 346
+        },
+        {
+          "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE-APACHE",
           "bundled_path": "licenses/62c7a1e35f564068-LICENSE-APACHE",
@@ -469,18 +552,21 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.chromium",
           "source_url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE.chromium",
           "bundled_path": "licenses/845022e0c1db1abb-LICENSE.chromium",
           "sha256": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308",
           "size_bytes": 1559
         }
-      ]
+      ],
+      "source_copyright_notice": "Copyright 2022 The AccessKit Authors (see AUTHORS); Apache-2.0 only per Cargo.toml; LICENSE.chromium retained from upstream workspace."
     },
     {
       "name": "adler2",
       "version": "2.0.1",
       "license": "0BSD OR MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/oyvindln/adler2",
       "crates_io_url": "https://crates.io/crates/adler2/2.0.1",
       "cargo_lock_checksum": "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa",
@@ -490,6 +576,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-0BSD",
           "bundled_path": "licenses/861399f8c21c042b-LICENSE-0BSD",
           "sha256": "861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17",
@@ -497,6 +584,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/8ada45cd9f843acf-LICENSE-APACHE",
           "sha256": "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb",
@@ -504,6 +592,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/23f18e03dc49df91-LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
@@ -515,6 +604,7 @@
       "name": "ahash",
       "version": "0.8.17",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/tkaitchuck/ahash",
       "crates_io_url": "https://crates.io/crates/ahash/0.8.17",
       "cargo_lock_checksum": "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860",
@@ -524,6 +614,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -531,6 +622,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/0444c6991eead682-LICENSE-MIT",
           "sha256": "0444c6991eead6822f7b9102e654448d51624431119546492e8b231db42c48bb",
@@ -542,6 +634,7 @@
       "name": "arboard",
       "version": "3.7.0",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/1Password/arboard",
       "crates_io_url": "https://crates.io/crates/arboard/3.7.0",
       "cargo_lock_checksum": "aeb9553e62312c8756a5979254fc6d7da8bbeb5986a1e17037fab932f7037917",
@@ -551,6 +644,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE.txt",
           "bundled_path": "licenses/0d542e0c8804e39a-LICENSE-APACHE.txt",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
@@ -558,6 +652,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT.txt",
           "bundled_path": "licenses/f35468024534e0f4-LICENSE-MIT.txt",
           "sha256": "f35468024534e0f4f16bb94cd0e88c87fbd1314f919c2645a07d350fb77b40c0",
@@ -569,6 +664,7 @@
       "name": "arrayvec",
       "version": "0.7.9",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/bluss/arrayvec",
       "crates_io_url": "https://crates.io/crates/arrayvec/0.7.9",
       "cargo_lock_checksum": "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d",
@@ -578,6 +674,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -585,6 +682,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/4da95ec4ecb65b73-LICENSE-MIT",
           "sha256": "4da95ec4ecb65b738d470b7d762894ad9c97da93e6cbfb18b570fc2c96f4b871",
@@ -596,6 +694,7 @@
       "name": "bitflags",
       "version": "1.3.2",
       "license": "MIT/Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/bitflags/bitflags",
       "crates_io_url": "https://crates.io/crates/bitflags/1.3.2",
       "cargo_lock_checksum": "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a",
@@ -605,6 +704,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -612,6 +712,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/6485b8ed310d3f03-LICENSE-MIT",
           "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
@@ -623,6 +724,7 @@
       "name": "bitflags",
       "version": "2.13.2",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/bitflags/bitflags",
       "crates_io_url": "https://crates.io/crates/bitflags/2.13.2",
       "cargo_lock_checksum": "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06",
@@ -632,6 +734,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -639,6 +742,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/6485b8ed310d3f03-LICENSE-MIT",
           "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
@@ -650,6 +754,7 @@
       "name": "block2",
       "version": "0.5.1",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/block2/0.5.1",
       "cargo_lock_checksum": "2c132eebf10f5cad5289222520a4a058514204aed6d791f1cf4fe8088b82d15f",
@@ -659,6 +764,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.txt",
           "source_url": "https://github.com/madsmtm/objc2/blob/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt",
           "bundled_path": "licenses/e353f37b12aefbb9-LICENSE.txt",
@@ -671,6 +777,7 @@
       "name": "bytemuck",
       "version": "1.25.2",
       "license": "Zlib OR Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/Lokathor/bytemuck",
       "crates_io_url": "https://crates.io/crates/bytemuck/1.25.2",
       "cargo_lock_checksum": "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797",
@@ -680,6 +787,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/e3ba223bb1423f0a-LICENSE-APACHE",
           "sha256": "e3ba223bb1423f0aad8c3dfce0fe3148db48926d41e6fbc3afbbf5ff9e1c89cb",
@@ -687,6 +795,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/9df9ba60a11af705-LICENSE-MIT",
           "sha256": "9df9ba60a11af705f2e451b53762686e615d86f76b169cf075c3237730dbd7e2",
@@ -694,6 +803,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-ZLIB",
           "bundled_path": "licenses/84b34dd7608f7fb9-LICENSE-ZLIB",
           "sha256": "84b34dd7608f7fb9b17bd588a6bf392bf7de504e2716f024a77d89f1b145a151",
@@ -705,6 +815,7 @@
       "name": "byteorder-lite",
       "version": "0.1.0",
       "license": "Unlicense OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/image-rs/byteorder-lite",
       "crates_io_url": "https://crates.io/crates/byteorder-lite/0.1.0",
       "cargo_lock_checksum": "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495",
@@ -714,6 +825,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/0f96a83840e146e4-LICENSE-MIT",
           "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
@@ -721,6 +833,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "UNLICENSE",
           "bundled_path": "licenses/7e12e5df4bae12cb-UNLICENSE",
           "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
@@ -732,6 +845,7 @@
       "name": "cfg-if",
       "version": "1.0.5",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/rust-lang/cfg-if",
       "crates_io_url": "https://crates.io/crates/cfg-if/1.0.5",
       "cargo_lock_checksum": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
@@ -741,6 +855,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -748,6 +863,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/378f5840b258e277-LICENSE-MIT",
           "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
@@ -759,6 +875,7 @@
       "name": "cgl",
       "version": "0.3.2",
       "license": "MIT / Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/servo/cgl-rs",
       "crates_io_url": "https://crates.io/crates/cgl/0.3.2",
       "cargo_lock_checksum": "0ced0551234e87afee12411d535648dd89d2e7f34c78b753395567aff3d447ff",
@@ -768,6 +885,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "COPYING",
           "bundled_path": "licenses/ec82b96487e9e778-COPYING",
           "sha256": "ec82b96487e9e778ee610c7ab245162464782cfa1f555c2299333f8dbe5c036a",
@@ -775,6 +893,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -782,6 +901,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/62065228e42caebc-LICENSE-MIT",
           "sha256": "62065228e42caebca7e7d7db1204cbb867033de5982ca4009928915e4095f3a3",
@@ -793,6 +913,7 @@
       "name": "core-foundation",
       "version": "0.9.4",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/servo/core-foundation-rs",
       "crates_io_url": "https://crates.io/crates/core-foundation/0.9.4",
       "cargo_lock_checksum": "91e195e091a93c46f7102ec7818a2aa394e1e1771c3ab4825963fa03e45afb8f",
@@ -802,6 +923,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -809,6 +931,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/62065228e42caebc-LICENSE-MIT",
           "sha256": "62065228e42caebca7e7d7db1204cbb867033de5982ca4009928915e4095f3a3",
@@ -820,6 +943,7 @@
       "name": "core-foundation-sys",
       "version": "0.8.7",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/servo/core-foundation-rs",
       "crates_io_url": "https://crates.io/crates/core-foundation-sys/0.8.7",
       "cargo_lock_checksum": "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b",
@@ -829,6 +953,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -836,6 +961,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/62065228e42caebc-LICENSE-MIT",
           "sha256": "62065228e42caebca7e7d7db1204cbb867033de5982ca4009928915e4095f3a3",
@@ -847,6 +973,7 @@
       "name": "core-graphics",
       "version": "0.23.2",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/servo/core-foundation-rs",
       "crates_io_url": "https://crates.io/crates/core-graphics/0.23.2",
       "cargo_lock_checksum": "c07782be35f9e1140080c6b96f0d44b739e2278479f64e02fdab4e32dfd8b081",
@@ -856,6 +983,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "COPYRIGHT",
           "bundled_path": "licenses/ec82b96487e9e778-COPYING",
           "sha256": "ec82b96487e9e778ee610c7ab245162464782cfa1f555c2299333f8dbe5c036a",
@@ -863,6 +991,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -870,6 +999,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/62065228e42caebc-LICENSE-MIT",
           "sha256": "62065228e42caebca7e7d7db1204cbb867033de5982ca4009928915e4095f3a3",
@@ -881,6 +1011,7 @@
       "name": "core-graphics-types",
       "version": "0.1.3",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/servo/core-foundation-rs",
       "crates_io_url": "https://crates.io/crates/core-graphics-types/0.1.3",
       "cargo_lock_checksum": "45390e6114f68f718cc7a830514a96f903cccd70d02a8f6d9f643ac4ba45afaf",
@@ -890,6 +1021,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -897,6 +1029,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/62065228e42caebc-LICENSE-MIT",
           "sha256": "62065228e42caebca7e7d7db1204cbb867033de5982ca4009928915e4095f3a3",
@@ -908,6 +1041,7 @@
       "name": "crc32fast",
       "version": "1.5.6",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/srijs/rust-crc32fast",
       "crates_io_url": "https://crates.io/crates/crc32fast/1.5.6",
       "cargo_lock_checksum": "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945",
@@ -917,6 +1051,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/c6596eb7be8581c1-LICENSE-APACHE",
           "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
@@ -924,6 +1059,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/61d383b05b87d78f-LICENSE-MIT",
           "sha256": "61d383b05b87d78f94d2937e2580cce47226d17823c0430fbcad09596537efcf",
@@ -935,6 +1071,7 @@
       "name": "cursor-icon",
       "version": "1.2.0",
       "license": "MIT OR Apache-2.0 OR Zlib",
+      "chosen_license": "MIT",
       "repository": "https://github.com/rust-windowing/cursor-icon",
       "crates_io_url": "https://crates.io/crates/cursor-icon/1.2.0",
       "cargo_lock_checksum": "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f",
@@ -944,6 +1081,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/b59affd015e517ed-LICENSE-APACHE",
           "sha256": "b59affd015e517ed998dd735757f9a3693643cd389609947ed54074234a10784",
@@ -951,6 +1089,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/c138726a726ac37b-LICENSE-MIT",
           "sha256": "c138726a726ac37bae09d0f8a48e74e8e3aa8a8952fcd10fae0fb224cc1c05f1",
@@ -958,6 +1097,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-ZLIB",
           "bundled_path": "licenses/01e533bd94e8f1c3-LICENSE-ZLIB",
           "sha256": "01e533bd94e8f1c32b2c2531e2c398de7d35d7804add3d574b4e1fe581d53537",
@@ -969,6 +1109,7 @@
       "name": "dispatch",
       "version": "0.2.0",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/SSheldon/rust-dispatch",
       "crates_io_url": "https://crates.io/crates/dispatch/0.2.0",
       "cargo_lock_checksum": "bd0c93bb4b0c6d9b77f4435b0ae98c24d17f1c45b2ff844c6151a07256ca923b",
@@ -981,6 +1122,7 @@
       "name": "dispatch2",
       "version": "0.3.1",
       "license": "Zlib OR Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/dispatch2/0.3.1",
       "cargo_lock_checksum": "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38",
@@ -990,6 +1132,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "upstream-summary",
           "source_path": "LICENSE.md",
           "source_url": "https://github.com/madsmtm/objc2/blob/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md",
           "bundled_path": "licenses/7f976f7e9cb2d87d-LICENSE.md",
@@ -1002,6 +1145,7 @@
       "name": "dpi",
       "version": "0.1.2",
       "license": "Apache-2.0 AND MIT",
+      "chosen_license": "Apache-2.0 AND MIT",
       "repository": "https://github.com/rust-windowing/winit",
       "crates_io_url": "https://crates.io/crates/dpi/0.1.2",
       "cargo_lock_checksum": "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76",
@@ -1011,6 +1155,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/6dc0e068dcf3a5bc-LICENSE",
           "sha256": "6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a",
@@ -1018,6 +1163,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-LIBM-MIT",
           "bundled_path": "licenses/9eff396a99bafd20-LICENSE-LIBM-MIT",
           "sha256": "9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997",
@@ -1029,6 +1175,7 @@
       "name": "ecolor",
       "version": "0.31.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/emilk/egui",
       "crates_io_url": "https://crates.io/crates/ecolor/0.31.1",
       "cargo_lock_checksum": "bc4feb366740ded31a004a0e4452fbf84e80ef432ecf8314c485210229672fd1",
@@ -1038,6 +1185,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-APACHE",
           "bundled_path": "licenses/8173d5c29b4f956d-LICENSE-APACHE",
@@ -1046,6 +1194,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-MIT",
           "bundled_path": "licenses/95ca92f5f8ea5231-LICENSE-MIT",
@@ -1058,6 +1207,7 @@
       "name": "eframe",
       "version": "0.31.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/emilk/egui/tree/master/crates/eframe",
       "crates_io_url": "https://crates.io/crates/eframe/0.31.1",
       "cargo_lock_checksum": "d0dfe0859f3fb1bc6424c57d41e10e9093fe938f426b691e42272c2f336d915c",
@@ -1067,6 +1217,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-APACHE",
           "bundled_path": "licenses/8173d5c29b4f956d-LICENSE-APACHE",
@@ -1075,6 +1226,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-MIT",
           "bundled_path": "licenses/95ca92f5f8ea5231-LICENSE-MIT",
@@ -1087,6 +1239,7 @@
       "name": "egui",
       "version": "0.31.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/emilk/egui",
       "crates_io_url": "https://crates.io/crates/egui/0.31.1",
       "cargo_lock_checksum": "25dd34cec49ab55d85ebf70139cb1ccd29c977ef6b6ba4fe85489d6877ee9ef3",
@@ -1096,6 +1249,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-APACHE",
           "bundled_path": "licenses/8173d5c29b4f956d-LICENSE-APACHE",
@@ -1104,6 +1258,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-MIT",
           "bundled_path": "licenses/95ca92f5f8ea5231-LICENSE-MIT",
@@ -1116,6 +1271,7 @@
       "name": "egui-winit",
       "version": "0.31.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/emilk/egui/tree/master/crates/egui-winit",
       "crates_io_url": "https://crates.io/crates/egui-winit/0.31.1",
       "cargo_lock_checksum": "7d9dfbb78fe4eb9c3a39ad528b90ee5915c252e77bbab9d4ebc576541ab67e13",
@@ -1125,6 +1281,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-APACHE",
           "bundled_path": "licenses/8173d5c29b4f956d-LICENSE-APACHE",
@@ -1133,6 +1290,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-MIT",
           "bundled_path": "licenses/95ca92f5f8ea5231-LICENSE-MIT",
@@ -1145,6 +1303,7 @@
       "name": "egui_glow",
       "version": "0.31.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/emilk/egui/tree/master/crates/egui_glow",
       "crates_io_url": "https://crates.io/crates/egui_glow/0.31.1",
       "cargo_lock_checksum": "910906e3f042ea6d2378ec12a6fd07698e14ddae68aed2d819ffe944a73aab9e",
@@ -1154,6 +1313,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-APACHE",
           "bundled_path": "licenses/8173d5c29b4f956d-LICENSE-APACHE",
@@ -1162,6 +1322,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-MIT",
           "bundled_path": "licenses/95ca92f5f8ea5231-LICENSE-MIT",
@@ -1174,6 +1335,7 @@
       "name": "emath",
       "version": "0.31.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/emilk/egui/tree/master/crates/emath",
       "crates_io_url": "https://crates.io/crates/emath/0.31.1",
       "cargo_lock_checksum": "9e4cadcff7a5353ba72b7fea76bf2122b5ebdbc68e8155aa56dfdea90083fe1b",
@@ -1183,6 +1345,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-APACHE",
           "bundled_path": "licenses/8173d5c29b4f956d-LICENSE-APACHE",
@@ -1191,6 +1354,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-MIT",
           "bundled_path": "licenses/95ca92f5f8ea5231-LICENSE-MIT",
@@ -1203,6 +1367,7 @@
       "name": "epaint",
       "version": "0.31.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/emilk/egui/tree/master/crates/epaint",
       "crates_io_url": "https://crates.io/crates/epaint/0.31.1",
       "cargo_lock_checksum": "41fcc0f5a7c613afd2dee5e4b30c3e6acafb8ad6f0edb06068811f708a67c562",
@@ -1212,6 +1377,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-APACHE",
           "bundled_path": "licenses/8173d5c29b4f956d-LICENSE-APACHE",
@@ -1220,6 +1386,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-MIT",
           "bundled_path": "licenses/95ca92f5f8ea5231-LICENSE-MIT",
@@ -1232,6 +1399,7 @@
       "name": "epaint_default_fonts",
       "version": "0.31.1",
       "license": "(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0",
+      "chosen_license": "MIT AND OFL-1.1 AND Ubuntu-font-1.0",
       "repository": "https://github.com/emilk/egui/tree/master/crates/epaint_default_fonts",
       "crates_io_url": "https://crates.io/crates/epaint_default_fonts/0.31.1",
       "cargo_lock_checksum": "fc7e7a64c02cf7a5b51e745a9e45f60660a286f151c238b9d397b3e923f5082f",
@@ -1241,6 +1409,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "fonts/Hack-Regular.txt",
           "bundled_path": "licenses/47c0cccbeec7e861-Hack-Regular.txt",
           "sha256": "47c0cccbeec7e8614548cc485588b28149e7874188df5f41b36efebcee285c87",
@@ -1248,6 +1417,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "fonts/OFL.txt",
           "bundled_path": "licenses/6a73f9541c2de741-OFL.txt",
           "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
@@ -1255,6 +1425,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "fonts/UFL.txt",
           "bundled_path": "licenses/2f0015108d68627b-UFL.txt",
           "sha256": "2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002",
@@ -1262,6 +1433,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "fonts/emoji-icon-font-mit-license.txt",
           "bundled_path": "licenses/b9d2c1d909aa1499-emoji-icon-font-mit-license.txt",
           "sha256": "b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1",
@@ -1269,6 +1441,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-APACHE",
           "bundled_path": "licenses/8173d5c29b4f956d-LICENSE-APACHE",
@@ -1277,6 +1450,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-MIT",
           "bundled_path": "licenses/95ca92f5f8ea5231-LICENSE-MIT",
@@ -1289,6 +1463,7 @@
       "name": "fax",
       "version": "0.2.7",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/pdf-rs/fax",
       "crates_io_url": "https://crates.io/crates/fax/0.2.7",
       "cargo_lock_checksum": "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a",
@@ -1298,6 +1473,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/7101390b4c8edd75-LICENSE",
           "sha256": "7101390b4c8edd752f4c0de47f35d61b44d9cf0ee8dd032115e25644e277cfff",
@@ -1309,6 +1485,7 @@
       "name": "fdeflate",
       "version": "0.3.7",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/image-rs/fdeflate",
       "crates_io_url": "https://crates.io/crates/fdeflate/0.3.7",
       "cargo_lock_checksum": "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c",
@@ -1318,6 +1495,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/0d542e0c8804e39a-LICENSE-APACHE.txt",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
@@ -1325,6 +1503,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/c77a4cf9da729987-LICENSE-MIT",
           "sha256": "c77a4cf9da729987d0fe7ccd811e3bd27393914ddf3d23467c18cc22954513b3",
@@ -1336,6 +1515,7 @@
       "name": "flate2",
       "version": "1.1.11",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/rust-lang/flate2-rs",
       "crates_io_url": "https://crates.io/crates/flate2/1.1.11",
       "cargo_lock_checksum": "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4",
@@ -1345,6 +1525,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -1352,6 +1533,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/025436edff4cfcdd-LICENSE-MIT",
           "sha256": "025436edff4cfcdde17a5811fdea78892d8482efd1abdec5a17872d07a4f2112",
@@ -1363,6 +1545,7 @@
       "name": "foldhash",
       "version": "0.1.5",
       "license": "Zlib",
+      "chosen_license": "Zlib",
       "repository": "https://github.com/orlp/foldhash",
       "crates_io_url": "https://crates.io/crates/foldhash/0.1.5",
       "cargo_lock_checksum": "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2",
@@ -1372,6 +1555,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/b1181a40b2a7b25c-LICENSE",
           "sha256": "b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744",
@@ -1383,6 +1567,7 @@
       "name": "foreign-types",
       "version": "0.5.0",
       "license": "MIT/Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/sfackler/foreign-types",
       "crates_io_url": "https://crates.io/crates/foreign-types/0.5.0",
       "cargo_lock_checksum": "d737d9aa519fb7b749cbc3b962edcf310a8dd1f4b67c91c4f83975dbdd17d965",
@@ -1392,6 +1577,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/c6596eb7be8581c1-LICENSE-APACHE",
           "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
@@ -1399,6 +1585,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/333ea3aaa3cadb81-LICENSE-MIT",
           "sha256": "333ea3aaa3cadb819f4acd9f9153f9feee060a995ca8710f32bc5bd9a4b91734",
@@ -1410,6 +1597,7 @@
       "name": "foreign-types-shared",
       "version": "0.3.1",
       "license": "MIT/Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/sfackler/foreign-types",
       "crates_io_url": "https://crates.io/crates/foreign-types-shared/0.3.1",
       "cargo_lock_checksum": "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b",
@@ -1419,6 +1607,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/c6596eb7be8581c1-LICENSE-APACHE",
           "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
@@ -1426,6 +1615,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/333ea3aaa3cadb81-LICENSE-MIT",
           "sha256": "333ea3aaa3cadb819f4acd9f9153f9feee060a995ca8710f32bc5bd9a4b91734",
@@ -1437,6 +1627,7 @@
       "name": "form_urlencoded",
       "version": "1.2.3",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/servo/rust-url",
       "crates_io_url": "https://crates.io/crates/form_urlencoded/1.2.3",
       "cargo_lock_checksum": "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e",
@@ -1446,6 +1637,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -1453,6 +1645,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/20c7855c364d57ea-LICENSE-MIT",
           "sha256": "20c7855c364d57ea4c97889a5e8d98470a9952dade37bd9248b9a54431670e5e",
@@ -1464,6 +1657,7 @@
       "name": "glow",
       "version": "0.16.0",
       "license": "MIT OR Apache-2.0 OR Zlib",
+      "chosen_license": "MIT",
       "repository": "https://github.com/grovesNL/glow",
       "crates_io_url": "https://crates.io/crates/glow/0.16.0",
       "cargo_lock_checksum": "c5e5ea60d70410161c8bf5da3fdfeaa1c72ed2c15f8bbb9d19fe3a4fad085f08",
@@ -1473,6 +1667,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/b8601fc79bdf8d80-LICENSE-APACHE",
           "sha256": "b8601fc79bdf8d8088f0938bea861ffc63ed0eebbedf25f44ab2cf2e85bd7edc",
@@ -1480,6 +1675,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/cdbd06e25b8c9c5d-LICENSE-MIT",
           "sha256": "cdbd06e25b8c9c5d6019949d2de8123f56d29cee4166396423d2ba8c81700845",
@@ -1487,6 +1683,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-ZLIB",
           "bundled_path": "licenses/636f644f1e149eb6-LICENSE-ZLIB",
           "sha256": "636f644f1e149eb62961657c0e34953681eff64435653912e7bd19992666faa5",
@@ -1498,6 +1695,7 @@
       "name": "glutin",
       "version": "0.32.3",
       "license": "Apache-2.0",
+      "chosen_license": "Apache-2.0",
       "repository": "https://github.com/rust-windowing/glutin",
       "crates_io_url": "https://crates.io/crates/glutin/0.32.3",
       "cargo_lock_checksum": "12124de845cacfebedff80e877bb37b5b75c34c5a4c89e47e1cdd67fb6041325",
@@ -1507,6 +1705,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/a4445427440043e8-LICENSE",
           "sha256": "a4445427440043e8ce6fadf7a43fb906cb0d7f6c573a560a9f142cf9f9bf8ff4",
@@ -1518,6 +1717,7 @@
       "name": "glutin-winit",
       "version": "0.5.0",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/rust-windowing/glutin",
       "crates_io_url": "https://crates.io/crates/glutin-winit/0.5.0",
       "cargo_lock_checksum": "85edca7075f8fc728f28cb8fbb111a96c3b89e930574369e3e9c27eb75d3788f",
@@ -1527,6 +1727,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/d35629aec828ca86-LICENSE",
           "sha256": "d35629aec828ca86834f76e4c813bd6a6f0dda9005da898b0f49021f8042c5bd",
@@ -1538,6 +1739,7 @@
       "name": "half",
       "version": "2.7.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/VoidStarKat/half-rs",
       "crates_io_url": "https://crates.io/crates/half/2.7.1",
       "cargo_lock_checksum": "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b",
@@ -1547,6 +1749,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a6cba85bc92e0cff-LICENSE",
           "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
@@ -1554,6 +1757,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/508a77d2e7b51d98-LICENSE-MIT",
           "sha256": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1",
@@ -1565,6 +1769,7 @@
       "name": "hashbrown",
       "version": "0.15.5",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/rust-lang/hashbrown",
       "crates_io_url": "https://crates.io/crates/hashbrown/0.15.5",
       "cargo_lock_checksum": "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1",
@@ -1574,6 +1779,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -1581,6 +1787,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/ff8f68cb076caf8c-LICENSE-MIT",
           "sha256": "ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2",
@@ -1592,6 +1799,7 @@
       "name": "icu_collections",
       "version": "2.4.0",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/icu_collections/2.4.0",
       "cargo_lock_checksum": "fe090a42a0d3140fed8c63263ed1fecc02422cb2f4bfe55cd8de2de1b8e105dd",
@@ -1601,6 +1809,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -1612,6 +1821,7 @@
       "name": "icu_locale_core",
       "version": "2.4.0",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/icu_locale_core/2.4.0",
       "cargo_lock_checksum": "25d29b57c17c6528d0dc4c2141cfa2d08200465acb537a3909c8b9b8a4a984c0",
@@ -1621,6 +1831,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -1632,6 +1843,7 @@
       "name": "icu_normalizer",
       "version": "2.4.0",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/icu_normalizer/2.4.0",
       "cargo_lock_checksum": "404a3b8c486f205c87fe7f23ab6894d84a4ad76d6e4671ae1981ba7def87c599",
@@ -1641,6 +1853,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -1652,6 +1865,7 @@
       "name": "icu_normalizer_data",
       "version": "2.4.0",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/icu_normalizer_data/2.4.0",
       "cargo_lock_checksum": "20f0088bfb7441f7a37fa0c9e20cb1e9cba1cac6b9ce8cd2a6dc44294f8e8cbc",
@@ -1661,6 +1875,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -1672,6 +1887,7 @@
       "name": "icu_properties",
       "version": "2.4.0",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/icu_properties/2.4.0",
       "cargo_lock_checksum": "2ea83d991c56158f7cf898bf86436c1dfe7c07ee82fe88951f2695c9f37a379f",
@@ -1681,6 +1897,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -1692,6 +1909,7 @@
       "name": "icu_properties_data",
       "version": "2.4.0",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/icu_properties_data/2.4.0",
       "cargo_lock_checksum": "b98f29af82d02b163fe50161388350e743bb3107cc8e8c2f7314cb505faddfcf",
@@ -1701,6 +1919,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -1712,6 +1931,7 @@
       "name": "icu_provider",
       "version": "2.4.0",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/icu_provider/2.4.0",
       "cargo_lock_checksum": "413099315636c588ee8f011190b329b971a09a8fae9d157e01dcae8379468514",
@@ -1721,6 +1941,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -1732,6 +1953,7 @@
       "name": "idna",
       "version": "1.1.0",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/servo/rust-url/",
       "crates_io_url": "https://crates.io/crates/idna/1.1.0",
       "cargo_lock_checksum": "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de",
@@ -1741,6 +1963,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -1748,6 +1971,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/b38f11f6096706e6-LICENSE-MIT",
           "sha256": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5",
@@ -1759,6 +1983,7 @@
       "name": "idna_adapter",
       "version": "1.2.2",
       "license": "Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/hsivonen/idna_adapter",
       "crates_io_url": "https://crates.io/crates/idna_adapter/1.2.2",
       "cargo_lock_checksum": "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714",
@@ -1768,6 +1993,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -1775,6 +2001,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/8b43ce8accd61e9d-LICENSE-MIT",
           "sha256": "8b43ce8accd61e9d370b5ca9e9c4f953279b5c239926c62315b40e24df51b726",
@@ -1786,6 +2013,7 @@
       "name": "image",
       "version": "0.25.10",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/image-rs/image",
       "crates_io_url": "https://crates.io/crates/image/0.25.10",
       "cargo_lock_checksum": "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104",
@@ -1795,6 +2023,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/0d542e0c8804e39a-LICENSE-APACHE.txt",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
@@ -1802,6 +2031,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/c77a4cf9da729987-LICENSE-MIT",
           "sha256": "c77a4cf9da729987d0fe7ccd811e3bd27393914ddf3d23467c18cc22954513b3",
@@ -1813,6 +2043,7 @@
       "name": "immutable-chunkmap",
       "version": "2.1.8",
       "license": "Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/estokes/immutable-chunkmap",
       "crates_io_url": "https://crates.io/crates/immutable-chunkmap/2.1.8",
       "cargo_lock_checksum": "2825f79a8384f53d66bb339dda702bd12181feedcba8093c252fb32e2581a1cb",
@@ -1822,6 +2053,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/7277e044486d8203-LICENSE-APACHE",
           "sha256": "7277e044486d82039c8855cf1611f57e64b7980213ba3589db49daf09dbdfd3e",
@@ -1829,6 +2061,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/267f4a928bb3cf6a-LICENSE-MIT",
           "sha256": "267f4a928bb3cf6ad37252621eb1199d2cb58560046b7dea4ec3f7a4cc9261a7",
@@ -1840,6 +2073,7 @@
       "name": "libc",
       "version": "0.2.192",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/rust-lang/libc",
       "crates_io_url": "https://crates.io/crates/libc/0.2.192",
       "cargo_lock_checksum": "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308",
@@ -1849,6 +2083,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/62c7a1e35f564068-LICENSE-APACHE",
           "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
@@ -1856,6 +2091,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/123a331b5dbf04c3-LICENSE-MIT",
           "sha256": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e",
@@ -1867,6 +2103,7 @@
       "name": "libloading",
       "version": "0.8.9",
       "license": "ISC",
+      "chosen_license": "ISC",
       "repository": "https://github.com/nagisa/rust_libloading/",
       "crates_io_url": "https://crates.io/crates/libloading/0.8.9",
       "cargo_lock_checksum": "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55",
@@ -1876,6 +2113,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/b29f8b01452350c2-LICENSE",
           "sha256": "b29f8b01452350c20dd1af16ef83b598fea3053578ccc1c7a0ef40e57be2620f",
@@ -1887,6 +2125,7 @@
       "name": "litemap",
       "version": "0.8.3",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/litemap/0.8.3",
       "cargo_lock_checksum": "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae",
@@ -1896,6 +2135,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -1907,6 +2147,7 @@
       "name": "lock_api",
       "version": "0.4.14",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/Amanieu/parking_lot",
       "crates_io_url": "https://crates.io/crates/lock_api/0.4.14",
       "cargo_lock_checksum": "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965",
@@ -1916,6 +2157,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -1923,6 +2165,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/c9a75f18b9ab2927-LICENSE-MIT",
           "sha256": "c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5",
@@ -1934,6 +2177,7 @@
       "name": "log",
       "version": "0.4.35",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/rust-lang/log",
       "crates_io_url": "https://crates.io/crates/log/0.4.35",
       "cargo_lock_checksum": "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c",
@@ -1943,6 +2187,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -1950,6 +2195,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/6485b8ed310d3f03-LICENSE-MIT",
           "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
@@ -1961,6 +2207,7 @@
       "name": "memoffset",
       "version": "0.9.1",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/Gilnaa/memoffset",
       "crates_io_url": "https://crates.io/crates/memoffset/0.9.1",
       "cargo_lock_checksum": "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a",
@@ -1970,6 +2217,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/3234ac55816264ee-LICENSE",
           "sha256": "3234ac55816264ee7b6c7ee27efd61cf0a1fe775806870e3d9b4c41ea73c5cb1",
@@ -1981,6 +2229,7 @@
       "name": "miniz_oxide",
       "version": "0.8.9",
       "license": "MIT OR Zlib OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide",
       "crates_io_url": "https://crates.io/crates/miniz_oxide/0.8.9",
       "cargo_lock_checksum": "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316",
@@ -1990,6 +2239,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/4108245a1f2df9d4-LICENSE",
           "sha256": "4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b",
@@ -1997,6 +2247,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE.md",
           "bundled_path": "licenses/0d542e0c8804e39a-LICENSE-APACHE.txt",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
@@ -2004,6 +2255,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT.md",
           "bundled_path": "licenses/799e9ca9d179295e-LICENSE-MIT.md",
           "sha256": "799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d",
@@ -2011,6 +2263,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-ZLIB.md",
           "bundled_path": "licenses/0a54e647fe541046-LICENSE-ZLIB.md",
           "sha256": "0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39",
@@ -2022,6 +2275,7 @@
       "name": "miniz_oxide",
       "version": "0.9.1",
       "license": "MIT OR Zlib OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide",
       "crates_io_url": "https://crates.io/crates/miniz_oxide/0.9.1",
       "cargo_lock_checksum": "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c",
@@ -2031,6 +2285,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/4108245a1f2df9d4-LICENSE",
           "sha256": "4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b",
@@ -2038,6 +2293,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE.md",
           "bundled_path": "licenses/0d542e0c8804e39a-LICENSE-APACHE.txt",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
@@ -2045,6 +2301,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT.md",
           "bundled_path": "licenses/799e9ca9d179295e-LICENSE-MIT.md",
           "sha256": "799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d",
@@ -2052,6 +2309,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-ZLIB.md",
           "bundled_path": "licenses/0a54e647fe541046-LICENSE-ZLIB.md",
           "sha256": "0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39",
@@ -2063,6 +2321,7 @@
       "name": "moxcms",
       "version": "0.8.2",
       "license": "BSD-3-Clause OR Apache-2.0",
+      "chosen_license": "Apache-2.0",
       "repository": "https://github.com/awxkee/moxcms.git",
       "crates_io_url": "https://crates.io/crates/moxcms/0.8.2",
       "cargo_lock_checksum": "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191",
@@ -2072,6 +2331,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE.md",
           "bundled_path": "licenses/90bf2d659c430451-LICENSE-APACHE.md",
           "sha256": "90bf2d659c43045111b65c733ab2a6d4cbcb422a098368c8c58a9ba3db4ed0c5",
@@ -2079,6 +2339,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.md",
           "bundled_path": "licenses/2aa92cada6431e75-LICENSE.md",
           "sha256": "2aa92cada6431e75615e3fe6cb1a9082c98f777d48ae1c087c0da0e37f7b8bff",
@@ -2090,6 +2351,7 @@
       "name": "nohash-hasher",
       "version": "0.2.0",
       "license": "Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/paritytech/nohash-hasher",
       "crates_io_url": "https://crates.io/crates/nohash-hasher/0.2.0",
       "cargo_lock_checksum": "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451",
@@ -2099,6 +2361,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/cfc7749b96f63bd3-LICENSE-APACHE",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -2106,6 +2369,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/ec353d4fecf7963b-LICENSE-MIT",
           "sha256": "ec353d4fecf7963b4c054384557e5dbc3c7a717997eb4a3815b315721a6aa75a",
@@ -2117,6 +2381,7 @@
       "name": "num-traits",
       "version": "0.2.19",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/rust-num/num-traits",
       "crates_io_url": "https://crates.io/crates/num-traits/0.2.19",
       "cargo_lock_checksum": "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841",
@@ -2126,6 +2391,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2133,6 +2399,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/6485b8ed310d3f03-LICENSE-MIT",
           "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
@@ -2144,6 +2411,7 @@
       "name": "objc-sys",
       "version": "0.3.5",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/objc-sys/0.3.5",
       "cargo_lock_checksum": "cdb91bdd390c7ce1a8607f35f3ca7151b65afc0ff5ff3b34fa350f7d7c7e4310",
@@ -2153,6 +2421,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.txt",
           "source_url": "https://github.com/madsmtm/objc2/blob/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt",
           "bundled_path": "licenses/e353f37b12aefbb9-LICENSE.txt",
@@ -2165,6 +2434,7 @@
       "name": "objc2",
       "version": "0.5.3",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/objc2/0.5.3",
       "cargo_lock_checksum": "19d5490aaf8f1d7cf7688dfa9b0ce07900e168852c45cd2c03f534dfd27cfd0b",
@@ -2174,6 +2444,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.txt",
           "source_url": "https://github.com/madsmtm/objc2/blob/5237cbf081d04ef75a1f6a207b4018e7c1ae7438/LICENSE.txt",
           "bundled_path": "licenses/e353f37b12aefbb9-LICENSE.txt",
@@ -2186,6 +2457,7 @@
       "name": "objc2",
       "version": "0.6.5",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/objc2/0.6.5",
       "cargo_lock_checksum": "08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8",
@@ -2195,6 +2467,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "upstream-summary",
           "source_path": "LICENSE.md",
           "source_url": "https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md",
           "bundled_path": "licenses/7f976f7e9cb2d87d-LICENSE.md",
@@ -2207,6 +2480,7 @@
       "name": "objc2-app-kit",
       "version": "0.2.2",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/objc2-app-kit/0.2.2",
       "cargo_lock_checksum": "e4e89ad9e3d7d297152b17d39ed92cd50ca8063a89a9fa569046d41568891eff",
@@ -2216,6 +2490,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.txt",
           "source_url": "https://github.com/madsmtm/objc2/blob/e282618be4c3a3b9542957e0c8540e9588472ce8/LICENSE.txt",
           "bundled_path": "licenses/e353f37b12aefbb9-LICENSE.txt",
@@ -2228,6 +2503,7 @@
       "name": "objc2-app-kit",
       "version": "0.3.2",
       "license": "Zlib OR Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/objc2-app-kit/0.3.2",
       "cargo_lock_checksum": "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c",
@@ -2237,6 +2513,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "upstream-summary",
           "source_path": "LICENSE.md",
           "source_url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
           "bundled_path": "licenses/7f976f7e9cb2d87d-LICENSE.md",
@@ -2249,6 +2526,7 @@
       "name": "objc2-core-foundation",
       "version": "0.3.2",
       "license": "Zlib OR Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/objc2-core-foundation/0.3.2",
       "cargo_lock_checksum": "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536",
@@ -2258,6 +2536,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "upstream-summary",
           "source_path": "LICENSE.md",
           "source_url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
           "bundled_path": "licenses/7f976f7e9cb2d87d-LICENSE.md",
@@ -2270,6 +2549,7 @@
       "name": "objc2-core-graphics",
       "version": "0.3.2",
       "license": "Zlib OR Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/objc2-core-graphics/0.3.2",
       "cargo_lock_checksum": "e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807",
@@ -2279,6 +2559,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "upstream-summary",
           "source_path": "LICENSE.md",
           "source_url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
           "bundled_path": "licenses/7f976f7e9cb2d87d-LICENSE.md",
@@ -2291,6 +2572,7 @@
       "name": "objc2-encode",
       "version": "4.1.0",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/objc2-encode/4.1.0",
       "cargo_lock_checksum": "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33",
@@ -2300,6 +2582,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "upstream-summary",
           "source_path": "LICENSE.md",
           "source_url": "https://github.com/madsmtm/objc2/blob/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md",
           "bundled_path": "licenses/7f976f7e9cb2d87d-LICENSE.md",
@@ -2312,6 +2595,7 @@
       "name": "objc2-foundation",
       "version": "0.2.2",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/objc2-foundation/0.2.2",
       "cargo_lock_checksum": "0ee638a5da3799329310ad4cfa62fbf045d5f56e3ef5ba4149e7452dcf89d5a8",
@@ -2321,6 +2605,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.txt",
           "source_url": "https://github.com/madsmtm/objc2/blob/e282618be4c3a3b9542957e0c8540e9588472ce8/LICENSE.txt",
           "bundled_path": "licenses/e353f37b12aefbb9-LICENSE.txt",
@@ -2333,6 +2618,7 @@
       "name": "objc2-foundation",
       "version": "0.3.2",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/madsmtm/objc2",
       "crates_io_url": "https://crates.io/crates/objc2-foundation/0.3.2",
       "cargo_lock_checksum": "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272",
@@ -2342,6 +2628,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "upstream-summary",
           "source_path": "LICENSE.md",
           "source_url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
           "bundled_path": "licenses/7f976f7e9cb2d87d-LICENSE.md",
@@ -2354,6 +2641,7 @@
       "name": "once_cell",
       "version": "1.21.4",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/matklad/once_cell",
       "crates_io_url": "https://crates.io/crates/once_cell/1.21.4",
       "cargo_lock_checksum": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50",
@@ -2363,6 +2651,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2370,6 +2659,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/23f18e03dc49df91-LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
@@ -2381,6 +2671,7 @@
       "name": "owned_ttf_parser",
       "version": "0.25.3",
       "license": "Apache-2.0",
+      "chosen_license": "Apache-2.0",
       "repository": "https://github.com/alexheretic/owned-ttf-parser",
       "crates_io_url": "https://crates.io/crates/owned_ttf_parser/0.25.3",
       "cargo_lock_checksum": "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f",
@@ -2390,6 +2681,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/a6cba85bc92e0cff-LICENSE",
           "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
@@ -2401,6 +2693,7 @@
       "name": "parking_lot",
       "version": "0.12.5",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/Amanieu/parking_lot",
       "crates_io_url": "https://crates.io/crates/parking_lot/0.12.5",
       "cargo_lock_checksum": "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a",
@@ -2410,6 +2703,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2417,6 +2711,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/c9a75f18b9ab2927-LICENSE-MIT",
           "sha256": "c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5",
@@ -2428,6 +2723,7 @@
       "name": "parking_lot_core",
       "version": "0.9.12",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/Amanieu/parking_lot",
       "crates_io_url": "https://crates.io/crates/parking_lot_core/0.9.12",
       "cargo_lock_checksum": "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1",
@@ -2437,6 +2733,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2444,6 +2741,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/c9a75f18b9ab2927-LICENSE-MIT",
           "sha256": "c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5",
@@ -2455,6 +2753,7 @@
       "name": "percent-encoding",
       "version": "2.3.2",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/servo/rust-url/",
       "crates_io_url": "https://crates.io/crates/percent-encoding/2.3.2",
       "cargo_lock_checksum": "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220",
@@ -2464,6 +2763,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2471,6 +2771,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/b38f11f6096706e6-LICENSE-MIT",
           "sha256": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5",
@@ -2482,6 +2783,7 @@
       "name": "pin-project-lite",
       "version": "0.2.19",
       "license": "Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/taiki-e/pin-project-lite",
       "crates_io_url": "https://crates.io/crates/pin-project-lite/0.2.19",
       "cargo_lock_checksum": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe",
@@ -2491,6 +2793,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/0d542e0c8804e39a-LICENSE-APACHE.txt",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
@@ -2498,6 +2801,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/23f18e03dc49df91-LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
@@ -2509,6 +2813,7 @@
       "name": "png",
       "version": "0.18.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/image-rs/image-png",
       "crates_io_url": "https://crates.io/crates/png/0.18.1",
       "cargo_lock_checksum": "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61",
@@ -2518,6 +2823,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2525,6 +2831,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/eaf40297c75da471-LICENSE-MIT",
           "sha256": "eaf40297c75da471f7cda1f3458e8d91b4b2ec866e609527a13acfa93b638652",
@@ -2536,6 +2843,7 @@
       "name": "potential_utf",
       "version": "0.1.6",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/potential_utf/0.1.6",
       "cargo_lock_checksum": "d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661",
@@ -2545,6 +2853,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -2556,6 +2865,7 @@
       "name": "profiling",
       "version": "1.0.18",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/aclysma/profiling",
       "crates_io_url": "https://crates.io/crates/profiling/1.0.18",
       "cargo_lock_checksum": "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5",
@@ -2565,6 +2875,7 @@
       "license_files": [
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "source_url": "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE",
           "bundled_path": "licenses/10d30a673cd5e934-LICENSE-APACHE",
@@ -2573,6 +2884,7 @@
         },
         {
           "origin": "upstream-vcs",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "source_url": "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT",
           "bundled_path": "licenses/c8167fdeeed46d3f-LICENSE-MIT",
@@ -2585,6 +2897,7 @@
       "name": "pxfm",
       "version": "0.2.2",
       "license": "BSD-3-Clause OR Apache-2.0",
+      "chosen_license": "Apache-2.0",
       "repository": "https://github.com/awxkee/pxfm",
       "crates_io_url": "https://crates.io/crates/pxfm/0.2.2",
       "cargo_lock_checksum": "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f",
@@ -2594,6 +2907,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE.md",
           "bundled_path": "licenses/90bf2d659c430451-LICENSE-APACHE.md",
           "sha256": "90bf2d659c43045111b65c733ab2a6d4cbcb422a098368c8c58a9ba3db4ed0c5",
@@ -2601,6 +2915,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.md",
           "bundled_path": "licenses/2aa92cada6431e75-LICENSE.md",
           "sha256": "2aa92cada6431e75615e3fe6cb1a9082c98f777d48ae1c087c0da0e37f7b8bff",
@@ -2612,6 +2927,7 @@
       "name": "quick-error",
       "version": "2.0.1",
       "license": "MIT/Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/tailhook/quick-error",
       "crates_io_url": "https://crates.io/crates/quick-error/2.0.1",
       "cargo_lock_checksum": "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3",
@@ -2621,6 +2937,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/c6596eb7be8581c1-LICENSE-APACHE",
           "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
@@ -2628,6 +2945,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/058f01fe181608d0-LICENSE-MIT",
           "sha256": "058f01fe181608d027fcde7e528fc03ea3cf90f30903c407644b0a9bbc54f500",
@@ -2639,6 +2957,7 @@
       "name": "raw-window-handle",
       "version": "0.6.2",
       "license": "MIT OR Apache-2.0 OR Zlib",
+      "chosen_license": "MIT",
       "repository": "https://github.com/rust-windowing/raw-window-handle",
       "crates_io_url": "https://crates.io/crates/raw-window-handle/0.6.2",
       "cargo_lock_checksum": "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539",
@@ -2648,6 +2967,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE.md",
           "bundled_path": "licenses/0d542e0c8804e39a-LICENSE-APACHE.txt",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
@@ -2655,6 +2975,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT.md",
           "bundled_path": "licenses/9c5a80639a57c1c9-LICENSE-MIT.md",
           "sha256": "9c5a80639a57c1c945570e7ebbca0706305849ce3c098021325cca9db2f7acc4",
@@ -2662,6 +2983,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-ZLIB.md",
           "bundled_path": "licenses/ae895c8576e682f3-LICENSE-ZLIB.md",
           "sha256": "ae895c8576e682f310fb70d93d9f99b1dd82872094c54a8f6cdfe2ca5c2d6ecb",
@@ -2673,6 +2995,7 @@
       "name": "scopeguard",
       "version": "1.2.0",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/bluss/scopeguard",
       "crates_io_url": "https://crates.io/crates/scopeguard/1.2.0",
       "cargo_lock_checksum": "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49",
@@ -2682,6 +3005,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2689,6 +3013,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/fb77f0a9c53e473a-LICENSE-MIT",
           "sha256": "fb77f0a9c53e473abe5103c8632ef9f0f2874d4fb3f17cb2d8c661aab9cee9d7",
@@ -2700,6 +3025,7 @@
       "name": "simd-adler32",
       "version": "0.3.10",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/mcountryman/simd-adler32",
       "crates_io_url": "https://crates.io/crates/simd-adler32/0.3.10",
       "cargo_lock_checksum": "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea",
@@ -2709,6 +3035,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE.md",
           "bundled_path": "licenses/42a35170233e83e1-LICENSE.md",
           "sha256": "42a35170233e83e18856792e748de4c1ce4a63b2afce9a370c89ef3fe23f9f2d",
@@ -2720,6 +3047,7 @@
       "name": "smallvec",
       "version": "1.16.7",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/smallvec/smallvec",
       "crates_io_url": "https://crates.io/crates/smallvec/1.16.7",
       "cargo_lock_checksum": "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b",
@@ -2729,6 +3057,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2736,6 +3065,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/0b28172679e0009b-LICENSE-MIT",
           "sha256": "0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9",
@@ -2747,6 +3077,7 @@
       "name": "smol_str",
       "version": "0.2.2",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/rust-analyzer/smol_str",
       "crates_io_url": "https://crates.io/crates/smol_str/0.2.2",
       "cargo_lock_checksum": "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead",
@@ -2756,6 +3087,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2763,6 +3095,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/23f18e03dc49df91-LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
@@ -2774,6 +3107,7 @@
       "name": "stable_deref_trait",
       "version": "1.2.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/storyyeller/stable_deref_trait",
       "crates_io_url": "https://crates.io/crates/stable_deref_trait/1.2.1",
       "cargo_lock_checksum": "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596",
@@ -2783,6 +3117,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2790,6 +3125,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/5e05b024f653a5ce-LICENSE-MIT",
           "sha256": "5e05b024f653a5ce199e77cbbbd42fb5553562ec714b819421ed0c3e552a75d7",
@@ -2801,6 +3137,7 @@
       "name": "static_assertions",
       "version": "1.1.0",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/nvzqz/static-assertions-rs",
       "crates_io_url": "https://crates.io/crates/static_assertions/1.1.0",
       "cargo_lock_checksum": "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f",
@@ -2810,6 +3147,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/cfc7749b96f63bd3-LICENSE-APACHE",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -2817,6 +3155,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/ea084a2373ebc1f0-LICENSE-MIT",
           "sha256": "ea084a2373ebc1f0902c09266e7bf25a05ab3814c1805bb017ffa7308f90c061",
@@ -2828,6 +3167,7 @@
       "name": "tiff",
       "version": "0.11.3",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/image-rs/image-tiff",
       "crates_io_url": "https://crates.io/crates/tiff/0.11.3",
       "cargo_lock_checksum": "b63feaf3343d35b6ca4d50483f94843803b0f51634937cc2ec519fc32232bc52",
@@ -2837,6 +3177,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/20c097d0de27e2ad-LICENSE",
           "sha256": "20c097d0de27e2adc179140a3d542091951a030699c7e1c78655f2a2d08d4e3e",
@@ -2848,6 +3189,7 @@
       "name": "tinystr",
       "version": "0.8.5",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/tinystr/0.8.5",
       "cargo_lock_checksum": "abc840c238154d58f9e86b2792261edfde565a17696e1cda1a449de27979801a",
@@ -2857,6 +3199,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -2868,6 +3211,7 @@
       "name": "tracing",
       "version": "0.1.45",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/tokio-rs/tracing",
       "crates_io_url": "https://crates.io/crates/tracing/0.1.45",
       "cargo_lock_checksum": "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77",
@@ -2877,6 +3221,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/898b1ae9821e98da-LICENSE",
           "sha256": "898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1",
@@ -2888,6 +3233,7 @@
       "name": "tracing-core",
       "version": "0.1.37",
       "license": "MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/tokio-rs/tracing",
       "crates_io_url": "https://crates.io/crates/tracing-core/0.1.37",
       "cargo_lock_checksum": "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f",
@@ -2897,6 +3243,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/898b1ae9821e98da-LICENSE",
           "sha256": "898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1",
@@ -2904,6 +3251,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "src/spin/LICENSE",
           "bundled_path": "licenses/58545fed1565e42d-LICENSE",
           "sha256": "58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79",
@@ -2915,6 +3263,7 @@
       "name": "ttf-parser",
       "version": "0.25.1",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/harfbuzz/ttf-parser",
       "crates_io_url": "https://crates.io/crates/ttf-parser/0.25.1",
       "cargo_lock_checksum": "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31",
@@ -2924,6 +3273,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2931,6 +3281,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/f3c9fe731c701ed7-LICENSE-MIT",
           "sha256": "f3c9fe731c701ed77fd5fbaac573872af04dc5869385eb9bd5e3c73c42713814",
@@ -2942,6 +3293,7 @@
       "name": "url",
       "version": "2.5.9",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/servo/rust-url",
       "crates_io_url": "https://crates.io/crates/url/2.5.9",
       "cargo_lock_checksum": "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a",
@@ -2951,6 +3303,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/a60eea8175145316-LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
@@ -2958,6 +3311,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/b38f11f6096706e6-LICENSE-MIT",
           "sha256": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5",
@@ -2969,6 +3323,7 @@
       "name": "utf8_iter",
       "version": "1.1.0",
       "license": "Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/hsivonen/utf8_iter",
       "crates_io_url": "https://crates.io/crates/utf8_iter/1.1.0",
       "cargo_lock_checksum": "af3bd9d3e571c26fcce9d033b87ea5ab061b8d2ffe9b7a5675d810d68f03edf0",
@@ -2978,6 +3333,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "COPYRIGHT",
           "bundled_path": "licenses/c30152c94a6d75e0-COPYRIGHT",
           "sha256": "c30152c94a6d75e021adbc52b3a52470366a46edb917e17deae3259251af244c",
@@ -2985,6 +3341,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/cfc7749b96f63bd3-LICENSE-APACHE",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -2992,6 +3349,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/3fa4ca83dcc92378-LICENSE-MIT",
           "sha256": "3fa4ca83dcc9237839b1bdeb2e6d16bdfb5ec0c5ce42b24694d8bbf0dcbef72c",
@@ -3003,6 +3361,7 @@
       "name": "utf_types",
       "version": "1.0.0",
       "license": "Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/hsivonen/utf_types",
       "crates_io_url": "https://crates.io/crates/utf_types/1.0.0",
       "cargo_lock_checksum": "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6",
@@ -3012,6 +3371,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "COPYRIGHT",
           "bundled_path": "licenses/3210be7332b5bdf4-COPYRIGHT",
           "sha256": "3210be7332b5bdf48eb24a945258b9f38616a2cceb0dfc06e3c3c7e9740475a0",
@@ -3019,6 +3379,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/cfc7749b96f63bd3-LICENSE-APACHE",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -3026,6 +3387,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/3fa4ca83dcc92378-LICENSE-MIT",
           "sha256": "3fa4ca83dcc9237839b1bdeb2e6d16bdfb5ec0c5ce42b24694d8bbf0dcbef72c",
@@ -3037,6 +3399,7 @@
       "name": "web-time",
       "version": "1.1.0",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/daxpedda/web-time",
       "crates_io_url": "https://crates.io/crates/web-time/1.1.0",
       "cargo_lock_checksum": "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb",
@@ -3046,6 +3409,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/54a744942eb3fa63-LICENSE-APACHE",
           "sha256": "54a744942eb3fa63a74d8d359989ed6962c04f3f10ff20cfa08ff8aa7efbe4e6",
@@ -3053,6 +3417,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/f428305bbf2e70fb-LICENSE-MIT",
           "sha256": "f428305bbf2e70fbd807af0f3c7ac1b7acfb95311640f451e9d2e48db6d7e96b",
@@ -3064,6 +3429,7 @@
       "name": "webbrowser",
       "version": "1.2.8",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/amodm/webbrowser-rs",
       "crates_io_url": "https://crates.io/crates/webbrowser/1.2.8",
       "cargo_lock_checksum": "13b31216ad837f3f4062538be333d8431d37c11832ef86924a3d0ad50defdc2f",
@@ -3073,6 +3439,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/b0f7d40eaa9577d9-LICENSE-APACHE",
           "sha256": "b0f7d40eaa9577d99132579866bf1eaf448577dc737582b8a34f1b3e7fab8994",
@@ -3080,6 +3447,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/7f0f4f8802c102d3-LICENSE-MIT",
           "sha256": "7f0f4f8802c102d35110806d1755b7681127575b644f64750810cc47fa78df5b",
@@ -3091,6 +3459,7 @@
       "name": "weezl",
       "version": "0.1.12",
       "license": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
       "repository": "https://github.com/image-rs/weezl",
       "crates_io_url": "https://crates.io/crates/weezl/0.1.12",
       "cargo_lock_checksum": "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88",
@@ -3100,6 +3469,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/769f80b5bcb42ed0-LICENSE-APACHE",
           "sha256": "769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb",
@@ -3107,6 +3477,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/573f5227db835cd3-LICENSE-MIT",
           "sha256": "573f5227db835cd30bbdd3aed3f82615f80119a4d5c82b4daf642dbfe2b6afde",
@@ -3118,6 +3489,7 @@
       "name": "winit",
       "version": "0.30.13",
       "license": "Apache-2.0",
+      "chosen_license": "Apache-2.0",
       "repository": "https://github.com/rust-windowing/winit",
       "crates_io_url": "https://crates.io/crates/winit/0.30.13",
       "cargo_lock_checksum": "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d",
@@ -3127,6 +3499,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/6dc0e068dcf3a5bc-LICENSE",
           "sha256": "6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a",
@@ -3138,6 +3511,7 @@
       "name": "writeable",
       "version": "0.6.4",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/writeable/0.6.4",
       "cargo_lock_checksum": "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc",
@@ -3147,6 +3521,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -3158,6 +3533,7 @@
       "name": "yoke",
       "version": "0.8.4",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/yoke/0.8.4",
       "cargo_lock_checksum": "417ef3fcf6c300b7dbd25c85531a746931c02ad536f3cf4786ed1e88223340b3",
@@ -3167,6 +3543,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -3178,6 +3555,7 @@
       "name": "zerocopy",
       "version": "0.8.66",
       "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
+      "chosen_license": "MIT",
       "repository": "https://github.com/google/zerocopy",
       "crates_io_url": "https://crates.io/crates/zerocopy/0.8.66",
       "cargo_lock_checksum": "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a",
@@ -3187,6 +3565,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/9d185ac6703c4b04-LICENSE-APACHE",
           "sha256": "9d185ac6703c4b0453974c0d85e9eee43e6941009296bb1f5eb0b54e2329e9f3",
@@ -3194,6 +3573,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-BSD",
           "bundled_path": "licenses/83c1763356e822ad-LICENSE-BSD",
           "sha256": "83c1763356e822adde0a2cae748d938a73fdc263849ccff6b27776dff213bd32",
@@ -3201,6 +3581,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/1a2f5c12ddc934d5-LICENSE-MIT",
           "sha256": "1a2f5c12ddc934d58956aa5dbdd3255fe55fd957633ab7d0d39e4f0daa73f7df",
@@ -3212,6 +3593,7 @@
       "name": "zerofrom",
       "version": "0.1.8",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/zerofrom/0.1.8",
       "cargo_lock_checksum": "0ec05a11813ea801ff6d75110ad09cd0824ddba17dfe17128ea0d5f68e6c5272",
@@ -3221,6 +3603,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -3232,6 +3615,7 @@
       "name": "zerotrie",
       "version": "0.2.5",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/zerotrie/0.2.5",
       "cargo_lock_checksum": "4ea269c3bd32f0a32c321907a2ae912ba6f4649bb0fc764a15627e99a7095a3f",
@@ -3241,6 +3625,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -3252,6 +3637,7 @@
       "name": "zerovec",
       "version": "0.11.9",
       "license": "Unicode-3.0",
+      "chosen_license": "Unicode-3.0",
       "repository": "https://github.com/unicode-org/icu4x",
       "crates_io_url": "https://crates.io/crates/zerovec/0.11.9",
       "cargo_lock_checksum": "f58a2799cfe9a1670c7ea8edbd52ef8edb93cb37a7f83bf31ba9e35d9dae6a40",
@@ -3261,6 +3647,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE",
           "bundled_path": "licenses/f367c1b8e1aa2624-LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
@@ -3272,6 +3659,7 @@
       "name": "zune-core",
       "version": "0.5.5",
       "license": "MIT OR Apache-2.0 OR Zlib",
+      "chosen_license": "MIT",
       "repository": "https://github.com/etemesi254/zune-image",
       "crates_io_url": "https://crates.io/crates/zune-core/0.5.5",
       "cargo_lock_checksum": "3514e5fd6f1c692bc739bae3db0800e91556c305919b06c4d757f69be1da4453",
@@ -3281,6 +3669,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/c71d239df91726fc-LICENSE-APACHE",
           "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -3288,6 +3677,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/d30047bca3b51663-LICENSE-MIT",
           "sha256": "d30047bca3b516639339a3c279bb84c3483124fb5a9dafe3c75056a85090e745",
@@ -3295,6 +3685,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-ZLIB",
           "bundled_path": "licenses/d201d14804d3bcd3-LICENSE-ZLIB",
           "sha256": "d201d14804d3bcd3b944147173175e4abfbd838b7c8069b6bd3452496bf13e6c",
@@ -3306,6 +3697,7 @@
       "name": "zune-jpeg",
       "version": "0.5.17",
       "license": "MIT OR Apache-2.0 OR Zlib",
+      "chosen_license": "MIT",
       "repository": "https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg",
       "crates_io_url": "https://crates.io/crates/zune-jpeg/0.5.17",
       "cargo_lock_checksum": "6eb1cee40a2340f6da285a47e41ff72a40a3a62b23ded56a1612683014489165",
@@ -3315,6 +3707,7 @@
       "license_files": [
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-APACHE",
           "bundled_path": "licenses/c71d239df91726fc-LICENSE-APACHE",
           "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -3322,6 +3715,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-MIT",
           "bundled_path": "licenses/d30047bca3b51663-LICENSE-MIT",
           "sha256": "d30047bca3b516639339a3c279bb84c3483124fb5a9dafe3c75056a85090e745",
@@ -3329,6 +3723,7 @@
         },
         {
           "origin": "crate-archive",
+          "file_role": "verbatim-license",
           "source_path": "LICENSE-ZLIB",
           "bundled_path": "licenses/d201d14804d3bcd3-LICENSE-ZLIB",
           "sha256": "d201d14804d3bcd3b944147173175e4abfbd838b7c8069b6bd3452496bf13e6c",
@@ -3339,8 +3734,8 @@
   ],
   "files": {
     "THIRD_PARTY_NOTICES.md": {
-      "size_bytes": 31684,
-      "sha256": "aac6f7de73e58854b5a13f78f42a1d5b140717786edfcdc92662cf9295821fa9"
+      "size_bytes": 40292,
+      "sha256": "0ffd9dd2ec3a5de897a63df55e0e6c131d1995675ec61d6e7b9b4e774a57fa4c"
     },
     "licenses/01e533bd94e8f1c3-LICENSE-ZLIB": {
       "size_bytes": 844,
@@ -3425,6 +3820,10 @@
     "licenses/378f5840b258e277-LICENSE-MIT": {
       "size_bytes": 1057,
       "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+    },
+    "licenses/3bab8c36f6a85657-AUTHORS": {
+      "size_bytes": 346,
+      "sha256": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502"
     },
     "licenses/3fa4ca83dcc92378-LICENSE-MIT": {
       "size_bytes": 1053,

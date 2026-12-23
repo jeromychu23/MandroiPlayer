@@ -1,0 +1,565 @@
+{
+  "schema_version": 1,
+  "description": "Independent authoritative pinned upstream sources, embedded assets, and Rust toolchain requirements for MandroiPlayer launcher third-party OSS notices. Never overwritten by scripts/generate_third_party_notices.py.",
+  "license_role_definitions": {
+    "verbatim-license": "Verbatim full license text obtained directly from the verified .crate archive or the exact locked upstream VCS commit.",
+    "upstream-authors": "Verbatim upstream AUTHORS attribution file from the exact locked upstream VCS commit (paired with license texts that reference AUTHORS for copyright purposes).",
+    "upstream-summary": "Verbatim upstream LICENSE.md summary file from the exact locked VCS commit; NOT a standalone full license text and explicitly tracked in license_text_gaps.",
+    "generic-template": "Standard SPDX reference template without upstream-specific copyright line (NOT fabricated or substituted as upstream verbatim text in this repository)."
+  },
+  "upstream_files": [
+    {
+      "repo": "AccessKit/accesskit",
+      "commit": "405d578cdfd8496ee79020d24cfaac8c29a8a48f",
+      "path": "AUTHORS",
+      "url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/AUTHORS",
+      "size_bytes": 346,
+      "sha256": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+      "file_role": "upstream-authors"
+    },
+    {
+      "repo": "AccessKit/accesskit",
+      "commit": "405d578cdfd8496ee79020d24cfaac8c29a8a48f",
+      "path": "LICENSE-APACHE",
+      "url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE-APACHE",
+      "size_bytes": 9723,
+      "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "file_role": "verbatim-license"
+    },
+    {
+      "repo": "AccessKit/accesskit",
+      "commit": "405d578cdfd8496ee79020d24cfaac8c29a8a48f",
+      "path": "LICENSE-MIT",
+      "url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE-MIT",
+      "size_bytes": 1023,
+      "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+      "file_role": "verbatim-license"
+    },
+    {
+      "repo": "AccessKit/accesskit",
+      "commit": "405d578cdfd8496ee79020d24cfaac8c29a8a48f",
+      "path": "LICENSE.chromium",
+      "url": "https://github.com/AccessKit/accesskit/blob/405d578cdfd8496ee79020d24cfaac8c29a8a48f/LICENSE.chromium",
+      "size_bytes": 1559,
+      "sha256": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308",
+      "file_role": "verbatim-license"
+    },
+    {
+      "repo": "aclysma/profiling",
+      "commit": "8271551172eb6fa4cba47369aedd93790c623df9",
+      "path": "LICENSE-APACHE",
+      "url": "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE",
+      "size_bytes": 10818,
+      "sha256": "10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551",
+      "file_role": "verbatim-license"
+    },
+    {
+      "repo": "aclysma/profiling",
+      "commit": "8271551172eb6fa4cba47369aedd93790c623df9",
+      "path": "LICENSE-MIT",
+      "url": "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT",
+      "size_bytes": 1093,
+      "sha256": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333",
+      "file_role": "verbatim-license"
+    },
+    {
+      "repo": "emilk/egui",
+      "commit": "1669e52a7ccfc3489c1b0999b9ed48894a0b3887",
+      "path": "LICENSE-APACHE",
+      "url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-APACHE",
+      "size_bytes": 10850,
+      "sha256": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90",
+      "file_role": "verbatim-license"
+    },
+    {
+      "repo": "emilk/egui",
+      "commit": "1669e52a7ccfc3489c1b0999b9ed48894a0b3887",
+      "path": "LICENSE-MIT",
+      "url": "https://github.com/emilk/egui/blob/1669e52a7ccfc3489c1b0999b9ed48894a0b3887/LICENSE-MIT",
+      "size_bytes": 1092,
+      "sha256": "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c",
+      "file_role": "verbatim-license"
+    },
+    {
+      "repo": "madsmtm/objc2",
+      "commit": "4fc083f1c6d6784577e38b0ee8dbd344481e2fd2",
+      "path": "LICENSE.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt",
+      "size_bytes": 1066,
+      "sha256": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5",
+      "file_role": "verbatim-license"
+    },
+    {
+      "repo": "madsmtm/objc2",
+      "commit": "5237cbf081d04ef75a1f6a207b4018e7c1ae7438",
+      "path": "LICENSE.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/5237cbf081d04ef75a1f6a207b4018e7c1ae7438/LICENSE.txt",
+      "size_bytes": 1066,
+      "sha256": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5",
+      "file_role": "verbatim-license"
+    },
+    {
+      "repo": "madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "path": "LICENSE.md",
+      "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+      "size_bytes": 1339,
+      "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+      "file_role": "upstream-summary"
+    },
+    {
+      "repo": "madsmtm/objc2",
+      "commit": "8852b424193ca41602281b3d7540d7c8ed51e49a",
+      "path": "LICENSE.md",
+      "url": "https://github.com/madsmtm/objc2/blob/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md",
+      "size_bytes": 1339,
+      "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+      "file_role": "upstream-summary"
+    },
+    {
+      "repo": "madsmtm/objc2",
+      "commit": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+      "path": "LICENSE.md",
+      "url": "https://github.com/madsmtm/objc2/blob/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md",
+      "size_bytes": 1339,
+      "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+      "file_role": "upstream-summary"
+    },
+    {
+      "repo": "madsmtm/objc2",
+      "commit": "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df",
+      "path": "LICENSE.md",
+      "url": "https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md",
+      "size_bytes": 1339,
+      "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+      "file_role": "upstream-summary"
+    },
+    {
+      "repo": "madsmtm/objc2",
+      "commit": "e282618be4c3a3b9542957e0c8540e9588472ce8",
+      "path": "LICENSE.txt",
+      "url": "https://github.com/madsmtm/objc2/blob/e282618be4c3a3b9542957e0c8540e9588472ce8/LICENSE.txt",
+      "size_bytes": 1066,
+      "sha256": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5",
+      "file_role": "verbatim-license"
+    }
+  ],
+  "upstream_crates": [
+    {
+      "name": "accesskit",
+      "version": "0.17.1",
+      "repo": "AccessKit/accesskit",
+      "commit": "405d578cdfd8496ee79020d24cfaac8c29a8a48f",
+      "files": [
+        "AUTHORS",
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "LICENSE.chromium"
+      ],
+      "status": "upstream-verbatim",
+      "source_copyright_notice": "Copyright 2021 The AccessKit Authors (see AUTHORS); derived portions Copyright 2018 The Chromium Authors (BSD-style, see LICENSE.chromium)."
+    },
+    {
+      "name": "accesskit_consumer",
+      "version": "0.26.0",
+      "repo": "AccessKit/accesskit",
+      "commit": "405d578cdfd8496ee79020d24cfaac8c29a8a48f",
+      "files": [
+        "AUTHORS",
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "LICENSE.chromium"
+      ],
+      "status": "upstream-verbatim",
+      "source_copyright_notice": "Copyright 2021 The AccessKit Authors (see AUTHORS); LICENSE.chromium retained from upstream workspace."
+    },
+    {
+      "name": "accesskit_macos",
+      "version": "0.18.1",
+      "repo": "AccessKit/accesskit",
+      "commit": "405d578cdfd8496ee79020d24cfaac8c29a8a48f",
+      "files": [
+        "AUTHORS",
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "LICENSE.chromium"
+      ],
+      "status": "upstream-verbatim",
+      "source_copyright_notice": "Copyright 2022 The AccessKit Authors (see AUTHORS); LICENSE.chromium retained from upstream workspace."
+    },
+    {
+      "name": "accesskit_winit",
+      "version": "0.23.1",
+      "repo": "AccessKit/accesskit",
+      "commit": "405d578cdfd8496ee79020d24cfaac8c29a8a48f",
+      "files": [
+        "AUTHORS",
+        "LICENSE-APACHE",
+        "LICENSE.chromium"
+      ],
+      "status": "upstream-verbatim",
+      "source_copyright_notice": "Copyright 2022 The AccessKit Authors (see AUTHORS); Apache-2.0 only per Cargo.toml; LICENSE.chromium retained from upstream workspace."
+    },
+    {
+      "name": "block2",
+      "version": "0.5.1",
+      "repo": "madsmtm/objc2",
+      "commit": "4fc083f1c6d6784577e38b0ee8dbd344481e2fd2",
+      "files": [
+        "LICENSE.txt"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "dispatch",
+      "version": "0.2.0",
+      "repo": "SSheldon/rust-dispatch",
+      "commit": "82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748",
+      "files": [],
+      "status": "upstream-missing",
+      "gap_note": "Cargo.toml declares license='MIT' and authors=['Steven Sheldon'], but neither the published .crate archive nor locked upstream commit 82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748 contains any LICENSE or COPYRIGHT file; Cargo authors are not assumed to be copyright holders and no text is fabricated."
+    },
+    {
+      "name": "dispatch2",
+      "version": "0.3.1",
+      "repo": "madsmtm/objc2",
+      "commit": "8852b424193ca41602281b3d7540d7c8ed51e49a",
+      "files": [
+        "LICENSE.md"
+      ],
+      "status": "upstream-summary-only",
+      "gap_note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files; no copyright holder guessed or borrowed from older commits."
+    },
+    {
+      "name": "ecolor",
+      "version": "0.31.1",
+      "repo": "emilk/egui",
+      "commit": "1669e52a7ccfc3489c1b0999b9ed48894a0b3887",
+      "files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "eframe",
+      "version": "0.31.1",
+      "repo": "emilk/egui",
+      "commit": "1669e52a7ccfc3489c1b0999b9ed48894a0b3887",
+      "files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "egui",
+      "version": "0.31.1",
+      "repo": "emilk/egui",
+      "commit": "1669e52a7ccfc3489c1b0999b9ed48894a0b3887",
+      "files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "egui-winit",
+      "version": "0.31.1",
+      "repo": "emilk/egui",
+      "commit": "1669e52a7ccfc3489c1b0999b9ed48894a0b3887",
+      "files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "egui_glow",
+      "version": "0.31.1",
+      "repo": "emilk/egui",
+      "commit": "1669e52a7ccfc3489c1b0999b9ed48894a0b3887",
+      "files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "emath",
+      "version": "0.31.1",
+      "repo": "emilk/egui",
+      "commit": "1669e52a7ccfc3489c1b0999b9ed48894a0b3887",
+      "files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "epaint",
+      "version": "0.31.1",
+      "repo": "emilk/egui",
+      "commit": "1669e52a7ccfc3489c1b0999b9ed48894a0b3887",
+      "files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "epaint_default_fonts",
+      "version": "0.31.1",
+      "repo": "emilk/egui",
+      "commit": "1669e52a7ccfc3489c1b0999b9ed48894a0b3887",
+      "files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "status": "crate-and-upstream-verbatim"
+    },
+    {
+      "name": "objc-sys",
+      "version": "0.3.5",
+      "repo": "madsmtm/objc2",
+      "commit": "4fc083f1c6d6784577e38b0ee8dbd344481e2fd2",
+      "files": [
+        "LICENSE.txt"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "objc2",
+      "version": "0.5.3",
+      "repo": "madsmtm/objc2",
+      "commit": "5237cbf081d04ef75a1f6a207b4018e7c1ae7438",
+      "files": [
+        "LICENSE.txt"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "objc2",
+      "version": "0.6.5",
+      "repo": "madsmtm/objc2",
+      "commit": "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df",
+      "files": [
+        "LICENSE.md"
+      ],
+      "status": "upstream-summary-only",
+      "gap_note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without a standalone full MIT text file; no copyright holder guessed or borrowed from older commits."
+    },
+    {
+      "name": "objc2-app-kit",
+      "version": "0.2.2",
+      "repo": "madsmtm/objc2",
+      "commit": "e282618be4c3a3b9542957e0c8540e9588472ce8",
+      "files": [
+        "LICENSE.txt"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "objc2-app-kit",
+      "version": "0.3.2",
+      "repo": "madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "files": [
+        "LICENSE.md"
+      ],
+      "status": "upstream-summary-only",
+      "gap_note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files; no copyright holder guessed or borrowed from older commits."
+    },
+    {
+      "name": "objc2-core-foundation",
+      "version": "0.3.2",
+      "repo": "madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "files": [
+        "LICENSE.md"
+      ],
+      "status": "upstream-summary-only",
+      "gap_note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files; no copyright holder guessed or borrowed from older commits."
+    },
+    {
+      "name": "objc2-core-graphics",
+      "version": "0.3.2",
+      "repo": "madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "files": [
+        "LICENSE.md"
+      ],
+      "status": "upstream-summary-only",
+      "gap_note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without standalone full Zlib/Apache-2.0/MIT text files; no copyright holder guessed or borrowed from older commits."
+    },
+    {
+      "name": "objc2-encode",
+      "version": "4.1.0",
+      "repo": "madsmtm/objc2",
+      "commit": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+      "files": [
+        "LICENSE.md"
+      ],
+      "status": "upstream-summary-only",
+      "gap_note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without a standalone full MIT text file; no copyright holder guessed or borrowed from older commits."
+    },
+    {
+      "name": "objc2-foundation",
+      "version": "0.2.2",
+      "repo": "madsmtm/objc2",
+      "commit": "e282618be4c3a3b9542957e0c8540e9588472ce8",
+      "files": [
+        "LICENSE.txt"
+      ],
+      "status": "upstream-verbatim"
+    },
+    {
+      "name": "objc2-foundation",
+      "version": "0.3.2",
+      "repo": "madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "files": [
+        "LICENSE.md"
+      ],
+      "status": "upstream-summary-only",
+      "gap_note": "Locked upstream commit provides LICENSE.md (upstream summary with SPDX links and Apple Xcode SDK notice) without a standalone full MIT text file; no copyright holder guessed or borrowed from older commits."
+    },
+    {
+      "name": "profiling",
+      "version": "1.0.18",
+      "repo": "aclysma/profiling",
+      "commit": "8271551172eb6fa4cba47369aedd93790c623df9",
+      "files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "status": "upstream-verbatim"
+    }
+  ],
+  "embedded_assets": [
+    {
+      "crate": "epaint_default_fonts",
+      "version": "0.31.1",
+      "asset_path": "fonts/Hack-Regular.ttf",
+      "asset_kind": "embedded-font",
+      "size_bytes": 309408,
+      "sha256": "15f55cc0c85a2988d2b4b3a8cdb5d77fdfbaf319e1bb5309d725db9818fb7125",
+      "license_expression": "MIT AND Bitstream-Vera",
+      "chosen_license": "MIT AND Bitstream-Vera",
+      "license_source_files": [
+        "fonts/Hack-Regular.txt"
+      ],
+      "notes": "Embedded monospace font bundled by epaint_default_fonts via include_bytes!.",
+      "embedded_copyright_notice": "Copyright (c) 2018 Source Foundry Authors / Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved."
+    },
+    {
+      "crate": "epaint_default_fonts",
+      "version": "0.31.1",
+      "asset_path": "fonts/emoji-icon-font.ttf",
+      "asset_kind": "embedded-font",
+      "size_bytes": 317864,
+      "sha256": "3a706840d2f888b83c184f7d41900dbaa0151a806c4d130cc88539d53fedef0a",
+      "license_expression": "MIT",
+      "chosen_license": "MIT",
+      "license_source_files": [
+        "fonts/emoji-icon-font-mit-license.txt"
+      ],
+      "notes": "Embedded emoji icon font bundled by epaint_default_fonts via include_bytes!.",
+      "embedded_copyright_notice": "None embedded in TTF name ID 0; see fonts/emoji-icon-font-mit-license.txt."
+    },
+    {
+      "crate": "epaint_default_fonts",
+      "version": "0.31.1",
+      "asset_path": "fonts/NotoEmoji-Regular.ttf",
+      "asset_kind": "embedded-font",
+      "size_bytes": 418804,
+      "sha256": "415dc6290378574135b64c808dc640c1df7531973290c4970c51fdeb849cb0c5",
+      "license_expression": "OFL-1.1",
+      "chosen_license": "OFL-1.1",
+      "license_source_files": [
+        "fonts/OFL.txt"
+      ],
+      "notes": "Embedded Noto Emoji font bundled by epaint_default_fonts via include_bytes!.",
+      "embedded_copyright_notice": "Copyright 2013 Google Inc. All Rights Reserved."
+    },
+    {
+      "crate": "epaint_default_fonts",
+      "version": "0.31.1",
+      "asset_path": "fonts/Ubuntu-Light.ttf",
+      "asset_kind": "embedded-font",
+      "size_bytes": 361676,
+      "sha256": "80307b8da7649aa4ee4d484b232140e3ce1ec0ca093073d3c53c8f5a5ced7a70",
+      "license_expression": "Ubuntu-font-1.0",
+      "chosen_license": "Ubuntu-font-1.0",
+      "license_source_files": [
+        "fonts/UFL.txt"
+      ],
+      "notes": "Embedded Ubuntu Light font bundled by epaint_default_fonts via include_bytes!.",
+      "embedded_copyright_notice": "Copyright 2011 Canonical Ltd. Licensed under the Ubuntu Font Licence 1.0"
+    },
+    {
+      "crate": "eframe",
+      "version": "0.31.1",
+      "asset_path": "data/icon.png",
+      "asset_kind": "embedded-icon-png",
+      "size_bytes": 17166,
+      "sha256": "31bbc7de655ccdf16efb6adb9959b5c6b9318befa0cdae88499b072549a55e3f",
+      "license_expression": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
+      "license_source_files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "notes": "Default eframe window icon PNG embedded via include_bytes! (separate from MandroiPlayer's generated AppIcon.icns)."
+    },
+    {
+      "crate": "egui_glow",
+      "version": "0.31.1",
+      "asset_path": "src/shader/fragment.glsl",
+      "asset_kind": "embedded-shader",
+      "size_bytes": 2186,
+      "sha256": "477c71a2a26bbbf19a1d70f987181ee4f9cdd5b87255b0425236ac5f00821c6f",
+      "license_expression": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
+      "license_source_files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "notes": "OpenGL fragment shader embedded by egui_glow via include_str!."
+    },
+    {
+      "crate": "egui_glow",
+      "version": "0.31.1",
+      "asset_path": "src/shader/vertex.glsl",
+      "asset_kind": "embedded-shader",
+      "size_bytes": 610,
+      "sha256": "6277354e9780d0b8e5fa5ba0b5725bff3e00f349f39249e09b914512dfff4c0b",
+      "license_expression": "MIT OR Apache-2.0",
+      "chosen_license": "MIT",
+      "license_source_files": [
+        "LICENSE-APACHE",
+        "LICENSE-MIT"
+      ],
+      "notes": "OpenGL vertex shader embedded by egui_glow via include_str!."
+    }
+  ],
+  "rust_toolchain_rlibs": [
+    "addr2line",
+    "alloc",
+    "compiler_builtins",
+    "core",
+    "gimli",
+    "hashbrown",
+    "object",
+    "panic_unwind",
+    "rustc_demangle",
+    "std"
+  ],
+  "rust_sysroot_license_files": [
+    "Apache-2.0.txt",
+    "BSD-2-Clause.txt",
+    "LLVM-exception.txt",
+    "MIT.txt",
+    "Unicode-3.0.txt"
+  ]
+}
