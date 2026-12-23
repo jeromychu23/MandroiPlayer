@@ -30,7 +30,7 @@ cargo test --locked --offline
 # 2. 建置原生 MandroiPlayer.app、單一 MandroiPlayer.dmg 與本機版本追溯清單（輸出於 dist/）
 ./scripts/build_dmg.sh
 
-# 3. 執行驗證器自檢（含 20 項獨立負例與正例測試，涵蓋無效/空 manifest 零執行、--probe-runtime 契約、掛載來源、截短授權與缺件畫面逾時）
+# 3. 執行驗證器自檢（含 26 項獨立負例與正例測試，涵蓋無效/空 manifest 零執行、--probe-runtime 單值鍵與元件一致性契約、掛載來源、截短授權與缺件畫面逾時）
 python3 scripts/verify_dmg_bundle.py --test
 
 # 4. 嚴格兩階段驗證 DMG（hdiutil verify、掛載來源、codesign、完整 LICENSE 比對、manifest/Info.plist/執行檔 SHA-256 與 commit 核對，全通過後才執行極簡 Finder PATH 探測與缺件 GUI --screenshot 檢查）

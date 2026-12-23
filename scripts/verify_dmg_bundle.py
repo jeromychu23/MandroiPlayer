@@ -443,13 +443,40 @@ def verify_missing_runtime_gui_screenshot(
     return errors
 
 
+REQUIRED_PROBE_SINGLE_KEYS = (
+    "runtime_origin",
+    "runtime_label",
+    "bootable",
+    "has_adb",
+    "has_emulator",
+    "has_avdmanager",
+    "has_sdkmanager",
+    "searched_roots_count",
+    "play_images_count",
+)
+OPTIONAL_PROBE_SINGLE_KEYS = ("preferred_play_image",)
+PROBE_BOOL_KEYS = ("bootable", "has_adb", "has_emulator", "has_avdmanager", "has_sdkmanager")
+PROBE_NONNEG_INT_KEYS = ("searched_roots_count", "play_images_count")
+NONNEG_INT_RE = re.compile(r"^(?:0|[1-9][0-9]*)$")
+
+
 def validate_probe_runtime_output(
     returncode: int,
     stdout: str,
     stderr: str,
     expected_meta: dict[str, str],
+    summary_out: dict[str, str] | None = None,
 ) -> list[str]:
-    """Strictly validates `--probe-runtime` against the `src/main.rs` CLI contract."""
+    """Strictly validates `--probe-runtime` against the `src/main.rs` CLI contract.
+
+    Enforces:
+    - Traceability header (`version`, `commit`, `dirty`, `channel`) appears exactly once and matches manifest/plist
+    - Every required single-value key appears EXACTLY ONCE (no missing, no duplicates)
+    - Multiple `diagnostic=` lines are explicitly allowed
+    - Strict boolean (`true`/`false`) and non-negative integer parsing
+    - Strict consistency between `bootable`, `runtime_origin`, `has_adb`, `has_emulator`,
+      `play_images_count`, `preferred_play_image`, `diagnostic=Error:`, and process exit code
+    """
     errors: list[str] = []
     lines = [l.strip() for l in stdout.splitlines() if l.strip()]
     if not lines:
@@ -478,37 +505,105 @@ def validate_probe_runtime_output(
                 f"--probe-runtime field 'channel' mismatch: probe={p_channel!r}, expected={expected_meta['build_channel']!r}"
             )
 
-    # 2. Parse key-value fields and diagnostics
+    # 2. Parse key-value fields strictly (reject duplicate single-value keys; allow multiple `diagnostic=`)
     kv: dict[str, str] = {}
+    key_counts: dict[str, int] = {}
     error_diagnostics: list[str] = []
+    all_diagnostics: list[str] = []
     for line in lines[1:]:
+        if line.startswith("app="):
+            errors.append(f"--probe-runtime duplicate header line: {line!r}")
+            continue
         if line.startswith("diagnostic="):
             diag = line[len("diagnostic="):]
+            all_diagnostics.append(diag)
             if diag.startswith("Error:"):
                 error_diagnostics.append(diag)
             continue
-        if "=" in line:
-            k, v = line.split("=", 1)
-            kv[k.strip()] = v.strip()
+        if "=" not in line:
+            errors.append(f"--probe-runtime malformed line (expected key=value): {line!r}")
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        key_counts[k] = key_counts.get(k, 0) + 1
+        if key_counts[k] > 1:
+            errors.append(f"--probe-runtime duplicate single-value key '{k}' (occurrence #{key_counts[k]})")
+        kv[k] = v
 
+    # Check required single-value keys are present exactly once
+    for req_key in REQUIRED_PROBE_SINGLE_KEYS:
+        if req_key not in kv:
+            errors.append(f"--probe-runtime missing required single-value key '{req_key}'")
+
+    if "runtime_label" in kv and not kv["runtime_label"]:
+        errors.append("--probe-runtime field 'runtime_label' must be non-empty")
+
+    # Validate runtime_origin enum
     origin = kv.get("runtime_origin")
-    if origin not in ALLOWED_RUNTIME_ORIGINS:
+    if origin is not None and origin not in ALLOWED_RUNTIME_ORIGINS:
         errors.append(
             f"--probe-runtime field 'runtime_origin' invalid: got {origin!r}, allowed={sorted(ALLOWED_RUNTIME_ORIGINS)}"
         )
 
-    bootable = kv.get("bootable")
-    if bootable not in ("true", "false"):
-        errors.append(
-            f"--probe-runtime field 'bootable' invalid: got {bootable!r}, must be strictly 'true' or 'false'"
-        )
+    # Validate strict booleans (`true` / `false` only)
+    parsed_bools: dict[str, bool] = {}
+    for bkey in PROBE_BOOL_KEYS:
+        if bkey in kv:
+            val = kv[bkey]
+            if val == "true":
+                parsed_bools[bkey] = True
+            elif val == "false":
+                parsed_bools[bkey] = False
+            else:
+                errors.append(
+                    f"--probe-runtime field '{bkey}' invalid boolean: got {val!r}, must be strictly 'true' or 'false'"
+                )
 
-    # 3. Verify exit code and cross-field consistency with `bootable`, `runtime_origin`, and diagnostics
+    # Validate strict non-negative decimal integers
+    parsed_ints: dict[str, int] = {}
+    for ikey in PROBE_NONNEG_INT_KEYS:
+        if ikey in kv:
+            val = kv[ikey]
+            if not NONNEG_INT_RE.match(val):
+                errors.append(
+                    f"--probe-runtime field '{ikey}' invalid non-negative integer: got {val!r}"
+                )
+            else:
+                parsed_ints[ikey] = int(val)
+
+    # 3. Verify exit code and cross-field component consistency
+    bootable = parsed_bools.get("bootable")
+    has_adb = parsed_bools.get("has_adb")
+    has_emulator = parsed_bools.get("has_emulator")
+    play_images_count = parsed_ints.get("play_images_count")
+    pref_img = kv.get("preferred_play_image")
+
+    if play_images_count is not None:
+        if play_images_count >= 1 and (pref_img is None or not pref_img):
+            errors.append(
+                f"--probe-runtime inconsistent: play_images_count={play_images_count} requires non-empty 'preferred_play_image'"
+            )
+        if play_images_count == 0 and pref_img is not None:
+            errors.append(
+                f"--probe-runtime inconsistent: play_images_count=0 must not report 'preferred_play_image={pref_img}'"
+            )
+
+    if origin == "Missing":
+        if has_adb is True:
+            errors.append("--probe-runtime inconsistent: runtime_origin=Missing contradicts has_adb=true")
+        if has_emulator is True:
+            errors.append("--probe-runtime inconsistent: runtime_origin=Missing contradicts has_emulator=true")
+        if play_images_count is not None and play_images_count > 0:
+            errors.append(
+                f"--probe-runtime inconsistent: runtime_origin=Missing contradicts play_images_count={play_images_count}"
+            )
+
     if returncode not in (0, 2):
         errors.append(
             f"--probe-runtime exit code invalid: rc={returncode} (contract allows only 0 for bootable=true or 2 for bootable=false)"
         )
-    elif bootable == "true":
+    elif bootable is True:
         if returncode != 0:
             errors.append(
                 f"--probe-runtime inconsistent: bootable=true requires exit code 0, got rc={returncode}"
@@ -517,11 +612,23 @@ def validate_probe_runtime_output(
             errors.append(
                 "--probe-runtime inconsistent: bootable=true contradicts runtime_origin=Missing"
             )
+        if has_adb is not True:
+            errors.append(
+                f"--probe-runtime inconsistent: bootable=true requires has_adb=true, got {kv.get('has_adb')!r}"
+            )
+        if has_emulator is not True:
+            errors.append(
+                f"--probe-runtime inconsistent: bootable=true requires has_emulator=true, got {kv.get('has_emulator')!r}"
+            )
+        if play_images_count is None or play_images_count < 1:
+            errors.append(
+                f"--probe-runtime inconsistent: bootable=true requires play_images_count>=1, got {kv.get('play_images_count')!r}"
+            )
         if error_diagnostics:
             errors.append(
                 f"--probe-runtime inconsistent: bootable=true contradicts error diagnostics {error_diagnostics!r}"
             )
-    elif bootable == "false":
+    elif bootable is False:
         if returncode != 2:
             errors.append(
                 f"--probe-runtime inconsistent: bootable=false requires exit code 2, got rc={returncode}"
@@ -530,6 +637,30 @@ def validate_probe_runtime_output(
             errors.append(
                 "--probe-runtime inconsistent: bootable=false must report at least one 'diagnostic=Error:...' item"
             )
+        if (
+            origin in ("Bundled", "LocalDevEnvironment")
+            and has_adb is True
+            and has_emulator is True
+            and play_images_count is not None
+            and play_images_count >= 1
+        ):
+            errors.append(
+                "--probe-runtime inconsistent: bootable=false contradicts all required components present "
+                f"(runtime_origin={origin}, has_adb=true, has_emulator=true, play_images_count={play_images_count})"
+            )
+
+    if summary_out is not None:
+        summary_out["runtime_origin"] = str(origin or "unknown")
+        summary_out["bootable"] = str(kv.get("bootable", "unknown"))
+        summary_out["has_adb"] = str(kv.get("has_adb", "unknown"))
+        summary_out["has_emulator"] = str(kv.get("has_emulator", "unknown"))
+        summary_out["play_images_count"] = str(kv.get("play_images_count", "unknown"))
+        summary_out["error_diagnostics_count"] = str(len(error_diagnostics))
+        summary_out["bootable_status"] = (
+            "bootable=true (ready to boot)"
+            if bootable is True
+            else "bootable=false (missing required runtime components, NOT bootable)"
+        )
 
     return errors
 
@@ -539,6 +670,7 @@ def verify_runtime_execution_phase(
     expected_meta: dict[str, str],
     check_missing_runtime_gui: bool = False,
     screenshot_out: pathlib.Path | None = None,
+    summary_out: dict[str, str] | None = None,
 ) -> list[str]:
     """Phase 2: Execute mounted bundle binary ONLY AFTER Phase 1 succeeded with 0 errors."""
     errors: list[str] = []
@@ -592,7 +724,7 @@ def verify_runtime_execution_phase(
     )
     errors.extend(
         validate_probe_runtime_output(
-            probe.returncode, probe.stdout, probe.stderr, expected_meta
+            probe.returncode, probe.stdout, probe.stderr, expected_meta, summary_out=summary_out
         )
     )
 
@@ -620,6 +752,7 @@ def verify_bundle_end_to_end(
     allow_dirty: bool = False,
     check_missing_runtime_gui: bool = False,
     screenshot_out: pathlib.Path | None = None,
+    summary_out: dict[str, str] | None = None,
 ) -> list[str]:
     """Strict 2-phase verification. Never executes bundle binary if Phase 1 fails."""
     mounted_here = False
@@ -674,6 +807,7 @@ def verify_bundle_end_to_end(
             expected_meta,
             check_missing_runtime_gui=check_missing_runtime_gui,
             screenshot_out=screenshot_out,
+            summary_out=summary_out,
         )
     finally:
         if mounted_here:
@@ -707,14 +841,7 @@ class VerifyDmgBundleTests(unittest.TestCase):
 
         # Fake executable writes canary file whenever executed, and outputs valid --version / --probe-runtime
         self.exe_path = self.app_dir / "Contents" / "MacOS" / "MandroiPlayer"
-        self._write_fake_exe(
-            probe_body=(
-                f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
-                '  echo "runtime_origin=LocalDevEnvironment"\n'
-                '  echo "bootable=true"\n'
-                '  exit 0\n'
-            )
-        )
+        self._write_fake_exe(probe_body=self._valid_bootable_probe_body())
         (self.app_dir / "Contents" / "Resources" / "AppIcon.icns").write_bytes(b"icns")
         (self.app_dir / "Contents" / "Resources" / "LICENSE").write_bytes(self.repo_license.read_bytes())
 
@@ -737,6 +864,63 @@ class VerifyDmgBundleTests(unittest.TestCase):
 
         self.manifest_path = self.tmp / "build-manifest.json"
         self._write_manifest()
+
+    def _build_probe_body(
+        self,
+        *,
+        version: str = "0.1.0",
+        commit: str | None = None,
+        dirty: str = "clean",
+        channel: str = "local-dev-prototype",
+        runtime_origin: str = "LocalDevEnvironment",
+        runtime_label: str = "Local Dev SDK",
+        bootable: str = "true",
+        has_adb: str = "true",
+        has_emulator: str = "true",
+        has_avdmanager: str = "false",
+        has_sdkmanager: str = "false",
+        searched_roots_count: str = "3",
+        play_images_count: str = "1",
+        preferred_play_image: str | None = "android-37.0 rev=7",
+        diagnostics: list[str] | None = None,
+        extra_lines: list[str] | None = None,
+        omit_keys: set[str] | None = None,
+        exit_code: int = 0,
+    ) -> str:
+        c = commit if commit is not None else self.COMMIT_VALID
+        omitted = omit_keys or set()
+        lines = [
+            f"app=MandroiPlayer version={version} commit={c} dirty={dirty} channel={channel}"
+        ]
+        pairs: list[tuple[str, str]] = [
+            ("runtime_origin", runtime_origin),
+            ("runtime_label", runtime_label),
+            ("bootable", bootable),
+            ("has_adb", has_adb),
+            ("has_emulator", has_emulator),
+            ("has_avdmanager", has_avdmanager),
+            ("has_sdkmanager", has_sdkmanager),
+            ("searched_roots_count", searched_roots_count),
+            ("play_images_count", play_images_count),
+        ]
+        if preferred_play_image is not None:
+            pairs.append(("preferred_play_image", preferred_play_image))
+        for k, v in pairs:
+            if k not in omitted:
+                lines.append(f"{k}={v}")
+        for d in diagnostics or []:
+            lines.append(f"diagnostic={d}")
+        for ex in extra_lines or []:
+            lines.append(ex)
+        body = "".join(f'  echo "{ln}"\n' for ln in lines)
+        body += f"  exit {exit_code}\n"
+        return body
+
+    def _valid_bootable_probe_body(self) -> str:
+        return self._build_probe_body(
+            diagnostics=["Warning:LOCAL_DEV_RUNTIME_ONLY local dev SDK only"],
+            exit_code=0,
+        )
 
     def _write_fake_exe(self, version_line: str | None = None, probe_body: str = "") -> None:
         vline = version_line or f"MandroiPlayer v0.1.0 (commit={self.COMMIT_VALID}, state=clean, channel=local-dev-prototype)"
@@ -905,12 +1089,7 @@ exit 0
         # Phase 1 passes cleanly, but CLI reports wrong commit
         self._write_fake_exe(
             version_line=f"MandroiPlayer v0.1.0 (commit={'b'*40}, state=clean, channel=local-dev-prototype)",
-            probe_body=(
-                f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
-                '  echo "runtime_origin=LocalDevEnvironment"\n'
-                '  echo "bootable=true"\n'
-                '  exit 0\n'
-            ),
+            probe_body=self._valid_bootable_probe_body(),
         )
         self._resign_and_sync_manifest()
         with self._mock_provenance_ok():
@@ -983,40 +1162,50 @@ exit 0
 
     # --- Strict `--probe-runtime` Contract Negative & Dual Positive Tests ---
 
-    def _run_with_probe_body(self, probe_body: str) -> list[str]:
+    def _run_with_probe_body(
+        self, probe_body: str, summary_out: dict[str, str] | None = None
+    ) -> list[str]:
         self._write_fake_exe(probe_body=probe_body)
         self._resign_and_sync_manifest()
         with self._mock_provenance_ok():
             return verify_bundle_end_to_end(
                 self.dmg_path, self.manifest_path, self.mount_dir, self.repo_license,
                 self.COMMIT_VALID, True, verify_dmg_cmd=False, verify_cargo_meta=False,
+                summary_out=summary_out,
             )
 
-    def test_positive_probe_runtime_valid_missing_runtime_exit_2_passes(self) -> None:
+    def test_positive_probe_runtime_valid_missing_runtime_with_multiple_diagnostics_exit_2_passes(self) -> None:
+        summary: dict[str, str] = {}
         errs = self._run_with_probe_body(
-            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
-            '  echo "runtime_origin=Missing"\n'
-            '  echo "bootable=false"\n'
-            '  echo "diagnostic=Error:MISSING_RUNTIME_ROOT SDK not found"\n'
-            '  exit 2\n'
+            self._build_probe_body(
+                runtime_origin="LocalDevEnvironment",
+                bootable="false",
+                has_adb="false",
+                has_emulator="false",
+                play_images_count="0",
+                preferred_play_image=None,
+                diagnostics=[
+                    "Error:MISSING_EMULATOR emulator not found",
+                    "Error:MISSING_ADB adb not found",
+                    "Error:MISSING_PLAY_IMAGE play image not found",
+                    "Warning:LOCAL_DEV_RUNTIME_ONLY local dev SDK",
+                ],
+                exit_code=2,
+            ),
+            summary_out=summary,
         )
-        self.assertEqual(errs, [], f"Valid missing-runtime diagnostic (bootable=false, rc=2) must pass: {errs}")
+        self.assertEqual(errs, [], f"Valid multi-diagnostic missing-runtime (bootable=false, rc=2) must pass: {errs}")
+        self.assertEqual(summary["runtime_origin"], "LocalDevEnvironment")
+        self.assertEqual(summary["bootable"], "false")
+        self.assertIn("NOT bootable", summary["bootable_status"])
 
     def test_negative_probe_runtime_wrong_exit_code_77_rejected(self) -> None:
-        errs = self._run_with_probe_body(
-            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
-            '  echo "runtime_origin=LocalDevEnvironment"\n'
-            '  echo "bootable=true"\n'
-            '  exit 77\n'
-        )
+        errs = self._run_with_probe_body(self._build_probe_body(exit_code=77))
         self.assertTrue(any("exit code invalid: rc=77" in e for e in errs), errs)
 
     def test_negative_probe_runtime_wrong_traceability_fields_rejected(self) -> None:
         errs = self._run_with_probe_body(
-            f'  echo "app=MandroiPlayer version=9.9.9 commit={"0"*40} dirty=dirty channel=wrong"\n'
-            '  echo "runtime_origin=LocalDevEnvironment"\n'
-            '  echo "bootable=true"\n'
-            '  exit 0\n'
+            self._build_probe_body(version="9.9.9", commit="0" * 40, dirty="dirty", channel="wrong")
         )
         self.assertTrue(any("field 'version' mismatch" in e for e in errs), errs)
         self.assertTrue(any("field 'commit' mismatch" in e for e in errs), errs)
@@ -1024,49 +1213,116 @@ exit 0
         self.assertTrue(any("field 'channel' mismatch" in e for e in errs), errs)
 
     def test_negative_probe_runtime_bogus_origin_rejected(self) -> None:
-        errs = self._run_with_probe_body(
-            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
-            '  echo "runtime_origin=bogus"\n'
-            '  echo "bootable=true"\n'
-            '  exit 0\n'
-        )
+        errs = self._run_with_probe_body(self._build_probe_body(runtime_origin="bogus"))
         self.assertTrue(any("runtime_origin" in e and "bogus" in e for e in errs), errs)
 
     def test_negative_probe_runtime_invalid_bootable_maybe_rejected(self) -> None:
-        errs = self._run_with_probe_body(
-            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
-            '  echo "runtime_origin=LocalDevEnvironment"\n'
-            '  echo "bootable=maybe"\n'
-            '  exit 0\n'
-        )
+        errs = self._run_with_probe_body(self._build_probe_body(bootable="maybe"))
         self.assertTrue(any("bootable" in e and "maybe" in e for e in errs), errs)
+
+    def test_negative_probe_runtime_invalid_boolean_has_emulator_maybe_rejected(self) -> None:
+        errs = self._run_with_probe_body(self._build_probe_body(has_emulator="maybe"))
+        self.assertTrue(any("has_emulator" in e and "maybe" in e for e in errs), errs)
+
+    def test_negative_probe_runtime_invalid_play_images_count_rejected(self) -> None:
+        errs = self._run_with_probe_body(self._build_probe_body(play_images_count="-1"))
+        self.assertTrue(any("play_images_count" in e and "-1" in e for e in errs), errs)
+
+    def test_negative_probe_runtime_bootable_true_contradicts_missing_components_rejected(self) -> None:
+        # 1. bootable=true with has_adb=false
+        errs_adb = self._run_with_probe_body(self._build_probe_body(has_adb="false"))
+        self.assertTrue(any("bootable=true requires has_adb=true" in e for e in errs_adb), errs_adb)
+
+        # 2. bootable=true with has_emulator=false
+        errs_emu = self._run_with_probe_body(self._build_probe_body(has_emulator="false"))
+        self.assertTrue(any("bootable=true requires has_emulator=true" in e for e in errs_emu), errs_emu)
+
+        # 3. bootable=true with play_images_count=0
+        errs_img = self._run_with_probe_body(
+            self._build_probe_body(play_images_count="0", preferred_play_image=None)
+        )
+        self.assertTrue(any("bootable=true requires play_images_count>=1" in e for e in errs_img), errs_img)
+
+        # 4. Bundled + bootable=true + ALL components missing (exact reviewer repro!)
+        errs_all = self._run_with_probe_body(
+            self._build_probe_body(
+                runtime_origin="Bundled",
+                bootable="true",
+                has_adb="false",
+                has_emulator="false",
+                play_images_count="0",
+                preferred_play_image=None,
+                exit_code=0,
+            )
+        )
+        self.assertTrue(any("has_adb=true" in e for e in errs_all), errs_all)
+        self.assertTrue(any("has_emulator=true" in e for e in errs_all), errs_all)
+        self.assertTrue(any("play_images_count>=1" in e for e in errs_all), errs_all)
+
+    def test_negative_probe_runtime_bootable_false_when_all_components_present_rejected(self) -> None:
+        errs = self._run_with_probe_body(
+            self._build_probe_body(
+                runtime_origin="LocalDevEnvironment",
+                bootable="false",
+                has_adb="true",
+                has_emulator="true",
+                play_images_count="1",
+                preferred_play_image="android-37.0 rev=7",
+                diagnostics=["Error:FAKE_ERR contradicting components"],
+                exit_code=2,
+            )
+        )
+        self.assertTrue(any("contradicts all required components present" in e for e in errs), errs)
+
+    def test_negative_probe_runtime_missing_required_single_value_key_rejected(self) -> None:
+        errs = self._run_with_probe_body(self._build_probe_body(omit_keys={"has_emulator"}))
+        self.assertTrue(any("missing required single-value key 'has_emulator'" in e for e in errs), errs)
+
+    def test_negative_probe_runtime_duplicate_single_value_key_rejected(self) -> None:
+        # Duplicate `bootable` (false then true) -> MUST fail!
+        errs_dup_boot = self._run_with_probe_body(
+            self._build_probe_body(extra_lines=["bootable=false"])
+        )
+        self.assertTrue(any("duplicate single-value key 'bootable'" in e for e in errs_dup_boot), errs_dup_boot)
+
+        # Duplicate `has_adb` -> MUST fail!
+        errs_dup_adb = self._run_with_probe_body(
+            self._build_probe_body(extra_lines=["has_adb=true"])
+        )
+        self.assertTrue(any("duplicate single-value key 'has_adb'" in e for e in errs_dup_adb), errs_dup_adb)
 
     def test_negative_probe_runtime_contradictory_bootable_and_exit_code_rejected(self) -> None:
         # bootable=true with exit code 2
-        errs1 = self._run_with_probe_body(
-            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
-            '  echo "runtime_origin=LocalDevEnvironment"\n'
-            '  echo "bootable=true"\n'
-            '  exit 2\n'
-        )
+        errs1 = self._run_with_probe_body(self._build_probe_body(bootable="true", exit_code=2))
         self.assertTrue(any("bootable=true requires exit code 0" in e for e in errs1), errs1)
 
         # bootable=false with exit code 0
         errs2 = self._run_with_probe_body(
-            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
-            '  echo "runtime_origin=Missing"\n'
-            '  echo "bootable=false"\n'
-            '  echo "diagnostic=Error:MISSING_RUNTIME_ROOT missing"\n'
-            '  exit 0\n'
+            self._build_probe_body(
+                runtime_origin="Missing",
+                bootable="false",
+                has_adb="false",
+                has_emulator="false",
+                play_images_count="0",
+                preferred_play_image=None,
+                diagnostics=["Error:MISSING_RUNTIME_ROOT missing"],
+                exit_code=0,
+            )
         )
         self.assertTrue(any("bootable=false requires exit code 2" in e for e in errs2), errs2)
 
         # bootable=false with exit code 2 but NO error diagnostics
         errs3 = self._run_with_probe_body(
-            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
-            '  echo "runtime_origin=Missing"\n'
-            '  echo "bootable=false"\n'
-            '  exit 2\n'
+            self._build_probe_body(
+                runtime_origin="Missing",
+                bootable="false",
+                has_adb="false",
+                has_emulator="false",
+                play_images_count="0",
+                preferred_play_image=None,
+                diagnostics=[],
+                exit_code=2,
+            )
         )
         self.assertTrue(any("diagnostic=Error:" in e for e in errs3), errs3)
 
@@ -1146,6 +1402,7 @@ def main(argv: list[str]) -> int:
         print("FAIL: Could not determine --expected-commit from git HEAD; pass --expected-commit explicitly.")
         return 1
 
+    probe_summary: dict[str, str] = {}
     errors = verify_bundle_end_to_end(
         dmg_path=args.dmg,
         manifest_path=args.manifest,
@@ -1156,6 +1413,7 @@ def main(argv: list[str]) -> int:
         allow_dirty=args.allow_dirty,
         check_missing_runtime_gui=args.check_missing_runtime_gui,
         screenshot_out=args.screenshot_out,
+        summary_out=probe_summary,
     )
     if errors:
         for e in errors:
@@ -1166,7 +1424,12 @@ def main(argv: list[str]) -> int:
         f"PASS: Strict 2-phase verification passed for {args.dmg} "
         f"(size={args.dmg.stat().st_size} bytes, sha256={sha256_file(args.dmg)}, "
         f"expected_commit={expected_commit}, require_license={args.require_license}, "
-        f"missing_runtime_gui={args.check_missing_runtime_gui})."
+        f"missing_runtime_gui={args.check_missing_runtime_gui}, "
+        f"runtime_origin={probe_summary.get('runtime_origin', 'unknown')}, "
+        f"runtime_status={probe_summary.get('bootable_status', 'unknown')}, "
+        f"has_adb={probe_summary.get('has_adb', 'unknown')}, "
+        f"has_emulator={probe_summary.get('has_emulator', 'unknown')}, "
+        f"play_images_count={probe_summary.get('play_images_count', 'unknown')})."
     )
     return 0
 
