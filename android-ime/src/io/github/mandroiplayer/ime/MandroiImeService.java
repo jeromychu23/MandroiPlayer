@@ -8,7 +8,7 @@
 // Privacy & security invariants:
 // - NEVER logs user input text.
 // - NEVER reads or writes the Android clipboard.
-// - NEVER opens network sockets or stores input history.
+// - Uses a device-local Unix socket only, with no network listener or input history.
 // - Commits text directly into the currently focused editable field via InputConnection.commitText.
 
 package io.github.mandroiplayer.ime;
@@ -21,6 +21,17 @@ import android.inputmethodservice.InputMethodService;
 import android.os.Build;
 import android.util.Base64;
 import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import android.os.Handler;
+import android.os.Looper;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.util.UUID;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import java.nio.charset.StandardCharsets;
 
@@ -35,11 +46,82 @@ public final class MandroiImeService extends InputMethodService {
     private static final String SENDER_PERMISSION = "android.permission.DUMP";
 
     private BroadcastReceiver receiver;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final String endpoint = "mandroi-" + UUID.randomUUID();
+    private LocalServerSocket listener;
+    private volatile boolean stopped;
+    private long generation;
+    private long sequence;
+    private boolean editable;
+
+    @Override public void onStartInput(EditorInfo info, boolean restarting) {
+        super.onStartInput(info, restarting);
+        generation++;
+        sequence = 0;
+        editable = info != null && info.inputType != 0;
+    }
+
+    @Override public void onFinishInput() {
+        editable = false;
+        generation++;
+        super.onFinishInput();
+    }
+
+    // Read and write on a worker. Only the IME main looper may validate and mutate
+    // InputConnection, so a focus transition cannot interleave the check and commit.
+    private long dispatch(int op, long field, long id, byte[] bytes) {
+        InputConnection ic = getCurrentInputConnection();
+        if (stopped || !editable || !getCurrentInputStarted() || ic == null) return 0;
+        if (op == 0) return generation;
+        if (field != generation || id <= sequence) return 0;
+        sequence = id;
+        if (op == 1 && bytes.length > 0)
+            return ic.commitText(new String(bytes, StandardCharsets.UTF_8), 1) ? generation : 0;
+        if (op == 2 && bytes.length == 0)
+            return ic.deleteSurroundingTextInCodePoints(1, 0) ? generation : 0;
+        return 0;
+    }
+
+    private void serve(LocalServerSocket server) {
+        while (!stopped) {
+            try (LocalSocket socket = server.accept()) {
+                int uid = socket.getPeerCredentials().getUid();
+                if (uid != 2000 && uid != 0) continue;
+                socket.setSoTimeout(2500);
+                DataInputStream in = new DataInputStream(socket.getInputStream());
+                DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                while (!stopped) {
+                    int op = in.readUnsignedByte();
+                    long field = in.readLong(), id = in.readLong();
+                    byte[] payload = new byte[in.readUnsignedShort()];
+                    in.readFully(payload);
+                    FutureTask<Long> request = new FutureTask<>(() -> dispatch(op, field, id, payload));
+                    main.post(request);
+                    try {
+                        out.writeLong(request.get(1, TimeUnit.SECONDS));
+                        out.flush();
+                    } finally {
+                        request.cancel(false);
+                    }
+                }
+            } catch (Exception ignored) {
+                // Disconnect or timeout. Never replay a command with an uncertain result.
+            }
+        }
+    }
 
     @Override
     public void onCreate() {
         super.onCreate();
+        try {
+            LocalServerSocket server = new LocalServerSocket(endpoint);
+            listener = server;
+            new Thread(() -> serve(server), "mandroi-input").start();
+        } catch (IOException ignored) {
+            // Existing explicit bridge remains available if private transport is unavailable.
+        }
         IntentFilter filter = new IntentFilter();
+        filter.addAction("io.github.mandroiplayer.ime.SESSION");
         filter.addAction(ACTION_COMMIT_B64);
         filter.addAction(ACTION_DELETE_BACKWARD);
 
@@ -47,6 +129,10 @@ public final class MandroiImeService extends InputMethodService {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (intent == null || intent.getAction() == null) {
+                    return;
+                }
+                if ("io.github.mandroiplayer.ime.SESSION".equals(intent.getAction())) {
+                    if (listener != null && isOrderedBroadcast()) setResultData(endpoint);
                     return;
                 }
                 InputConnection ic = getCurrentInputConnection();
@@ -86,6 +172,10 @@ public final class MandroiImeService extends InputMethodService {
 
     @Override
     public void onDestroy() {
+        stopped = true;
+        if (listener != null) {
+            try { listener.close(); } catch (IOException ignored) {}
+        }
         if (receiver != null) {
             try {
                 unregisterReceiver(receiver);

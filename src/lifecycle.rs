@@ -2791,6 +2791,22 @@ pub fn ensure_managed_ime_ready(
                 vm_still_running: true,
             });
         }
+        // Package installation can complete before InputMethodManager observes the service.
+        let deadline = Instant::now() + timeout.min(Duration::from_secs(3));
+        while Instant::now() < deadline {
+            let listed = runner.run(
+                adb,
+                &adb_args(&lock.serial, &["shell", "ime", "list", "-a", "-s"]),
+                deadline.saturating_duration_since(Instant::now()),
+            );
+            if listed.is_ok_and(|r| {
+                r.success && r.stdout.lines().any(|s| s.trim() == MANDROI_IME_COMPONENT)
+            }) {
+                break;
+            }
+            runner.sleep(Duration::from_millis(100));
+        }
+        verify_managed_instance_identity(runner, adb, store, lock, timeout)?;
     }
 
     for args in [

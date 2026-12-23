@@ -9,6 +9,8 @@
 #[allow(dead_code)]
 mod engine;
 mod ime;
+mod ime_transport;
+mod native_ime;
 mod instance;
 mod lifecycle;
 mod runtime;
@@ -2231,11 +2233,28 @@ fn main() -> eframe::Result {
     }
 
     let shot = parse_flag_value(&args, "--screenshot");
+    let vm = if has_flag(&args, "--ime-window") {
+        let avd = parse_flag_value(&args, "--avd-id").unwrap_or_default();
+        let root = parse_flag_value(&args, "--data-dir").map(PathBuf::from);
+        let port = parse_flag_value(&args, "--adb-port").and_then(|s| s.parse().ok()).unwrap_or(0);
+        match ime_transport::Target::new(root, &avd, port) {
+            Ok(target) => Some(target),
+            Err(_) => {
+                eprintln!("IME window requires a verified running --avd-id, --data-dir and private --adb-port.");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
     let mut opt = eframe::NativeOptions::default();
     opt.viewport = ViewportBuilder::default()
         .with_inner_size([680., 480.])
         .with_min_inner_size([560., 380.]);
-    if shot.is_some() {
+    if vm.is_some() {
+        opt.viewport = ViewportBuilder::default().with_inner_size([450., 800.]);
+    }
+    if shot.is_some() || vm.is_some() {
         opt.viewport = opt.viewport.with_active(false);
         #[cfg(target_os = "macos")]
         {
@@ -2262,6 +2281,9 @@ fn main() -> eframe::Result {
                     .push("han".into());
             }
             cc.egui_ctx.set_fonts(fonts);
+            if let Some(target) = vm {
+                return Ok(Box::new(native_ime::Window::new(target, cc.egui_ctx.clone())));
+            }
             cc.egui_ctx
                 .style_mut(|s| s.override_text_style = Some(TextStyle::Body));
             Ok(Box::new(MandroiPlayerApp::new(shot)))
