@@ -1,0 +1,20 @@
+{
+  "local-dev-prototype": {
+    "app_signature_status": "ad-hoc-signed",
+    "app_signature_detail": "MandroiPlayer.app is ad-hoc signed only (codesign --force --deep --sign -; no Apple Developer ID certificate; does not pass Gatekeeper spctl).",
+    "dmg_signature_status": "unsigned",
+    "dmg_signature_detail": "MandroiPlayer.dmg is unsigned (code object is not signed at all).",
+    "notarization_status": "not-notarized",
+    "notarization_detail": "Local development build pipeline declaration: scripts/build_dmg.sh does not submit artifacts to Apple notarization and does not staple a notarization ticket.",
+    "local_dev_prototype": "MandroiPlayer.app is ad-hoc signed only (no Developer ID); MandroiPlayer.dmg is unsigned; local build pipeline does not submit for Apple notarization and does not staple a ticket. Discovers local developer Android SDK without relying on shell PATH; runs dedicated isolated AVD for local end-to-end verification."
+  },
+  "local-standalone-offline": {
+    "app_signature_status": "ad-hoc-signed",
+    "app_signature_detail": "MandroiPlayer.app outer bundle is ad-hoc signed only (codesign --force --sign - without --deep so bundled Google emulator retains its original signature and com.apple.security.hypervisor entitlement; no Apple Developer ID; does not pass Gatekeeper spctl). Local single-machine self-use ONLY; NEVER upload or redistribute.",
+    "dmg_signature_status": "unsigned",
+    "dmg_signature_detail": "MandroiPlayer-Standalone.dmg is unsigned (code object is not signed at all). Local single-machine self-use ONLY.",
+    "notarization_status": "not-notarized",
+    "notarization_detail": "Local standalone offline build pipeline declaration: scripts/build_standalone_dmg.sh does not submit artifacts to Apple notarization and does not staple a notarization ticket.",
+    "local_dev_prototype": "Local single-machine offline standalone DMG bundling clean platform-tools, intact emulator (preserving com.apple.security.hypervisor), and one ARM64 Google Play system image inside Contents/Resources/runtime with zero external symlinks, zero private files, strict no-fallback policy, and dedicated non-5037 loopback ADB port. Strictly for local single-machine self-use; NEVER upload to GitHub or redistribute."
+  }
+}
