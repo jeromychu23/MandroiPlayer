@@ -41,9 +41,13 @@ DEFAULT_REPO_LICENSE = REPO_ROOT / "LICENSE"
 VERSION_OUT_RE = re.compile(
     r"^MandroiPlayer v([^\s]+)\s+\(commit=([0-9a-f]{40}|unknown),\s*state=([^,]+),\s*channel=([^)]+)\)$"
 )
+PROBE_HEADER_RE = re.compile(
+    r"^app=MandroiPlayer\s+version=([^\s]+)\s+commit=([0-9a-f]{40}|unknown)\s+dirty=([^\s]+)\s+channel=([^\s]+)$"
+)
 SHA1_40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_64_RE = re.compile(r"^[0-9a-f]{64}$")
 ALLOWED_BUILD_CHANNELS = {"local-dev-prototype", "public-release"}
+ALLOWED_RUNTIME_ORIGINS = {"Bundled", "LocalDevEnvironment", "Missing"}
 
 
 def current_repo_head() -> str | None:
@@ -207,69 +211,125 @@ def verify_static_phase(
                         f"Cargo.toml package license is not 'MIT': {pkgs[0].get('license') if pkgs else None!r}"
                     )
 
-    # Read Info.plist
-    plist: dict[str, object] = {}
+    # Read Info.plist (strict dict & non-empty validation)
+    plist: dict[str, object] | None = None
     if not plist_path.is_file():
         errors.append(f"Info.plist missing: {plist_path}")
     else:
         try:
             with plist_path.open("rb") as f:
-                plist = plistlib.load(f)
+                loaded_plist = plistlib.load(f)
+            if not isinstance(loaded_plist, dict) or len(loaded_plist) == 0:
+                errors.append("Info.plist is empty or not a dictionary")
+            else:
+                plist = loaded_plist
         except Exception as exc:
             errors.append(f"Failed to parse Info.plist: {exc}")
 
-    # Read build-manifest.json
-    manifest: dict[str, object] = {}
+    # Read build-manifest.json (strict JSON object & non-empty validation — NEVER silently skip on falsy values!)
+    manifest: dict[str, object] | None = None
     if not manifest_path.is_file():
         errors.append(f"Missing build manifest: {manifest_path}")
     else:
         raw_manifest = manifest_path.read_text(encoding="utf-8")
         if "/Users/" in raw_manifest or "/home/" in raw_manifest:
             errors.append("build-manifest.json contains local user home path")
-        try:
-            manifest = json.loads(raw_manifest)
-        except Exception as exc:
-            errors.append(f"Invalid JSON in build-manifest.json: {exc}")
+        if not raw_manifest.strip():
+            errors.append("build-manifest.json is empty")
+        else:
+            try:
+                loaded_manifest = json.loads(raw_manifest)
+            except Exception as exc:
+                errors.append(f"Invalid JSON in build-manifest.json: {exc}")
+            else:
+                if not isinstance(loaded_manifest, dict):
+                    errors.append(
+                        f"build-manifest.json top-level value must be a JSON object, got {type(loaded_manifest).__name__}"
+                    )
+                elif len(loaded_manifest) == 0:
+                    errors.append("build-manifest.json top-level JSON object is empty ({})")
+                else:
+                    manifest = loaded_manifest
 
-    if not plist or not manifest:
+    if plist is None or manifest is None:
         return parsed_meta, errors
+
+    # Validate required top-level field presence & types
+    required_str_fields = ["app_version", "source_commit", "git_dirty", "build_channel"]
+    if require_license:
+        required_str_fields.append("own_source_license")
+    for field_name in required_str_fields:
+        val = manifest.get(field_name)
+        if field_name not in manifest:
+            errors.append(f"manifest missing required field '{field_name}'")
+        elif not isinstance(val, str) or not val.strip():
+            errors.append(
+                f"manifest field '{field_name}' must be a non-empty string, got {type(val).__name__} ({val!r})"
+            )
 
     # Cross-check ALL traceability fields across actual files, Info.plist, manifest, and --expected-commit
-    artifacts = manifest.get("artifacts", {})
-    if not isinstance(artifacts, dict):
-        errors.append("manifest field 'artifacts' is missing or not an object")
+    if "artifacts" not in manifest:
+        errors.append("manifest missing required field 'artifacts'")
+        return parsed_meta, errors
+    artifacts = manifest.get("artifacts")
+    if not isinstance(artifacts, dict) or len(artifacts) == 0:
+        errors.append(
+            f"manifest field 'artifacts' must be a non-empty JSON object, got {type(artifacts).__name__}"
+        )
         return parsed_meta, errors
 
-    if dmg_path.is_file():
+    dmg_size_val = artifacts.get("dmg_size_bytes")
+    if "dmg_size_bytes" not in artifacts:
+        errors.append("manifest field 'artifacts.dmg_size_bytes' is missing")
+    elif isinstance(dmg_size_val, bool) or not isinstance(dmg_size_val, int):
+        errors.append(
+            f"manifest field 'artifacts.dmg_size_bytes' must be an integer, got {type(dmg_size_val).__name__}"
+        )
+    elif dmg_path.is_file():
         actual_dmg_size = dmg_path.stat().st_size
+        if dmg_size_val != actual_dmg_size:
+            errors.append(
+                f"manifest field 'dmg_size_bytes' mismatch: manifest={dmg_size_val!r}, actual={actual_dmg_size}"
+            )
+
+    dmg_sha_val = artifacts.get("dmg_sha256")
+    if "dmg_sha256" not in artifacts:
+        errors.append("manifest field 'artifacts.dmg_sha256' is missing")
+    elif not isinstance(dmg_sha_val, str) or not SHA256_64_RE.match(dmg_sha_val):
+        errors.append(
+            f"manifest field 'artifacts.dmg_sha256' must be a 64-char hex string, got {dmg_sha_val!r}"
+        )
+    elif dmg_path.is_file():
         actual_dmg_sha = sha256_file(dmg_path)
-        if artifacts.get("dmg_size_bytes") != actual_dmg_size:
+        if dmg_sha_val != actual_dmg_sha:
             errors.append(
-                f"manifest field 'dmg_size_bytes' mismatch: manifest={artifacts.get('dmg_size_bytes')!r}, actual={actual_dmg_size}"
-            )
-        if artifacts.get("dmg_sha256") != actual_dmg_sha:
-            errors.append(
-                f"manifest field 'dmg_sha256' mismatch: manifest={artifacts.get('dmg_sha256')!r}, actual={actual_dmg_sha}"
+                f"manifest field 'dmg_sha256' mismatch: manifest={dmg_sha_val!r}, actual={actual_dmg_sha}"
             )
 
-    if exe_path.is_file():
+    exe_sha_val = artifacts.get("executable_sha256")
+    if "executable_sha256" not in artifacts:
+        errors.append("manifest field 'artifacts.executable_sha256' is missing")
+    elif not isinstance(exe_sha_val, str) or not SHA256_64_RE.match(exe_sha_val):
+        errors.append(
+            f"manifest field 'executable_sha256' must be a 64-char hex string, got {exe_sha_val!r}"
+        )
+    elif exe_path.is_file():
         actual_exe_sha = sha256_file(exe_path)
-        manifest_exe_sha = str(artifacts.get("executable_sha256", ""))
-        if not SHA256_64_RE.match(manifest_exe_sha) or manifest_exe_sha != actual_exe_sha:
+        if exe_sha_val != actual_exe_sha:
             errors.append(
-                f"manifest field 'executable_sha256' mismatch: manifest={manifest_exe_sha!r}, actual_mounted_exe={actual_exe_sha}"
+                f"manifest field 'executable_sha256' mismatch: manifest={exe_sha_val!r}, actual_mounted_exe={actual_exe_sha}"
             )
 
-    plist_ver = str(plist.get("CFBundleShortVersionString", ""))
-    plist_bundle_ver = str(plist.get("CFBundleVersion", ""))
-    plist_commit = str(plist.get("MandroiPlayerSourceCommit", ""))
-    plist_dirty = str(plist.get("MandroiPlayerGitDirty", ""))
-    plist_channel = str(plist.get("MandroiPlayerBuildChannel", ""))
+    plist_ver = plist.get("CFBundleShortVersionString") if isinstance(plist.get("CFBundleShortVersionString"), str) else ""
+    plist_bundle_ver = plist.get("CFBundleVersion") if isinstance(plist.get("CFBundleVersion"), str) else ""
+    plist_commit = plist.get("MandroiPlayerSourceCommit") if isinstance(plist.get("MandroiPlayerSourceCommit"), str) else ""
+    plist_dirty = plist.get("MandroiPlayerGitDirty") if isinstance(plist.get("MandroiPlayerGitDirty"), str) else ""
+    plist_channel = plist.get("MandroiPlayerBuildChannel") if isinstance(plist.get("MandroiPlayerBuildChannel"), str) else ""
 
-    man_ver = str(manifest.get("app_version", ""))
-    man_commit = str(manifest.get("source_commit", ""))
-    man_dirty = str(manifest.get("git_dirty", ""))
-    man_channel = str(manifest.get("build_channel", ""))
+    man_ver = manifest.get("app_version") if isinstance(manifest.get("app_version"), str) else ""
+    man_commit = manifest.get("source_commit") if isinstance(manifest.get("source_commit"), str) else ""
+    man_dirty = manifest.get("git_dirty") if isinstance(manifest.get("git_dirty"), str) else ""
+    man_channel = manifest.get("build_channel") if isinstance(manifest.get("build_channel"), str) else ""
 
     if plist.get("CFBundleExecutable") != "MandroiPlayer":
         errors.append(f"Info.plist field 'CFBundleExecutable' mismatch: {plist.get('CFBundleExecutable')!r}")
@@ -318,7 +378,8 @@ def verify_static_phase(
     if require_license:
         if artifacts.get("bundled_own_license") is not True:
             errors.append("manifest field 'bundled_own_license' is not true")
-        if "MIT" not in str(manifest.get("own_source_license", "")):
+        own_lic = manifest.get("own_source_license")
+        if not isinstance(own_lic, str) or "MIT" not in own_lic:
             errors.append("manifest field 'own_source_license' missing MIT scope notice")
 
     parsed_meta = {
@@ -382,6 +443,97 @@ def verify_missing_runtime_gui_screenshot(
     return errors
 
 
+def validate_probe_runtime_output(
+    returncode: int,
+    stdout: str,
+    stderr: str,
+    expected_meta: dict[str, str],
+) -> list[str]:
+    """Strictly validates `--probe-runtime` against the `src/main.rs` CLI contract."""
+    errors: list[str] = []
+    lines = [l.strip() for l in stdout.splitlines() if l.strip()]
+    if not lines:
+        return [f"Minimal-PATH --probe-runtime produced empty output (rc={returncode}, stderr={stderr!r})"]
+
+    # 1. Verify traceability header line (4 fields must match Info.plist / manifest / --version)
+    hdr_match = PROBE_HEADER_RE.match(lines[0])
+    if not hdr_match:
+        errors.append(f"--probe-runtime header malformed: {lines[0]!r}")
+    else:
+        p_ver, p_commit, p_dirty, p_channel = hdr_match.groups()
+        if p_ver != expected_meta["app_version"]:
+            errors.append(
+                f"--probe-runtime field 'version' mismatch: probe={p_ver!r}, expected={expected_meta['app_version']!r}"
+            )
+        if p_commit != expected_meta["source_commit"]:
+            errors.append(
+                f"--probe-runtime field 'commit' mismatch: probe={p_commit!r}, expected={expected_meta['source_commit']!r}"
+            )
+        if p_dirty != expected_meta["git_dirty"]:
+            errors.append(
+                f"--probe-runtime field 'dirty' mismatch: probe={p_dirty!r}, expected={expected_meta['git_dirty']!r}"
+            )
+        if p_channel != expected_meta["build_channel"]:
+            errors.append(
+                f"--probe-runtime field 'channel' mismatch: probe={p_channel!r}, expected={expected_meta['build_channel']!r}"
+            )
+
+    # 2. Parse key-value fields and diagnostics
+    kv: dict[str, str] = {}
+    error_diagnostics: list[str] = []
+    for line in lines[1:]:
+        if line.startswith("diagnostic="):
+            diag = line[len("diagnostic="):]
+            if diag.startswith("Error:"):
+                error_diagnostics.append(diag)
+            continue
+        if "=" in line:
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip()
+
+    origin = kv.get("runtime_origin")
+    if origin not in ALLOWED_RUNTIME_ORIGINS:
+        errors.append(
+            f"--probe-runtime field 'runtime_origin' invalid: got {origin!r}, allowed={sorted(ALLOWED_RUNTIME_ORIGINS)}"
+        )
+
+    bootable = kv.get("bootable")
+    if bootable not in ("true", "false"):
+        errors.append(
+            f"--probe-runtime field 'bootable' invalid: got {bootable!r}, must be strictly 'true' or 'false'"
+        )
+
+    # 3. Verify exit code and cross-field consistency with `bootable`, `runtime_origin`, and diagnostics
+    if returncode not in (0, 2):
+        errors.append(
+            f"--probe-runtime exit code invalid: rc={returncode} (contract allows only 0 for bootable=true or 2 for bootable=false)"
+        )
+    elif bootable == "true":
+        if returncode != 0:
+            errors.append(
+                f"--probe-runtime inconsistent: bootable=true requires exit code 0, got rc={returncode}"
+            )
+        if origin == "Missing":
+            errors.append(
+                "--probe-runtime inconsistent: bootable=true contradicts runtime_origin=Missing"
+            )
+        if error_diagnostics:
+            errors.append(
+                f"--probe-runtime inconsistent: bootable=true contradicts error diagnostics {error_diagnostics!r}"
+            )
+    elif bootable == "false":
+        if returncode != 2:
+            errors.append(
+                f"--probe-runtime inconsistent: bootable=false requires exit code 2, got rc={returncode}"
+            )
+        if not error_diagnostics:
+            errors.append(
+                "--probe-runtime inconsistent: bootable=false must report at least one 'diagnostic=Error:...' item"
+            )
+
+    return errors
+
+
 def verify_runtime_execution_phase(
     mount_point: pathlib.Path,
     expected_meta: dict[str, str],
@@ -438,10 +590,11 @@ def verify_runtime_execution_phase(
         timeout=15,
         check=False,
     )
-    if "runtime_origin=" not in probe.stdout or "bootable=" not in probe.stdout:
-        errors.append(
-            f"Minimal-PATH --probe-runtime output malformed: rc={probe.returncode}, out={probe.stdout!r}, err={probe.stderr!r}"
+    errors.extend(
+        validate_probe_runtime_output(
+            probe.returncode, probe.stdout, probe.stderr, expected_meta
         )
+    )
 
     if check_missing_runtime_gui:
         errors.extend(
@@ -508,8 +661,12 @@ def verify_bundle_end_to_end(
             verify_cargo_meta=verify_cargo_meta,
             allow_dirty=allow_dirty,
         )
-        # HARD GATE: NEVER execute the mounted binary if ANY static/integrity check failed!
-        if phase1_errs:
+        # HARD GATE: NEVER execute the mounted binary if ANY static/integrity check failed
+        # OR if Phase 1 did not produce complete verified traceability metadata!
+        required_meta_keys = ("app_version", "source_commit", "git_dirty", "build_channel")
+        if phase1_errs or any(not expected_meta.get(k) for k in required_meta_keys):
+            if not phase1_errs:
+                return ["Phase 1 did not produce complete verified metadata; refusing Phase 2 execution"]
             return phase1_errs
 
         return verify_runtime_execution_phase(
@@ -550,23 +707,14 @@ class VerifyDmgBundleTests(unittest.TestCase):
 
         # Fake executable writes canary file whenever executed, and outputs valid --version / --probe-runtime
         self.exe_path = self.app_dir / "Contents" / "MacOS" / "MandroiPlayer"
-        self.exe_path.write_text(
-            f"""#!/bin/sh
-echo executed > "{self.canary_file}"
-if [ "$1" = "--version" ]; then
-  echo "MandroiPlayer v0.1.0 (commit={self.COMMIT_VALID}, state=clean, channel=local-dev-prototype)"
-  exit 0
-fi
-if [ "$1" = "--probe-runtime" ]; then
-  echo "runtime_origin=LocalDevEnvironment"
-  echo "bootable=true"
-  exit 0
-fi
-exit 0
-""",
-            encoding="utf-8",
+        self._write_fake_exe(
+            probe_body=(
+                f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
+                '  echo "runtime_origin=LocalDevEnvironment"\n'
+                '  echo "bootable=true"\n'
+                '  exit 0\n'
+            )
         )
-        os.chmod(self.exe_path, 0o755)
         (self.app_dir / "Contents" / "Resources" / "AppIcon.icns").write_bytes(b"icns")
         (self.app_dir / "Contents" / "Resources" / "LICENSE").write_bytes(self.repo_license.read_bytes())
 
@@ -588,6 +736,28 @@ exit 0
         subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(self.app_dir)], check=True, capture_output=True)
 
         self.manifest_path = self.tmp / "build-manifest.json"
+        self._write_manifest()
+
+    def _write_fake_exe(self, version_line: str | None = None, probe_body: str = "") -> None:
+        vline = version_line or f"MandroiPlayer v0.1.0 (commit={self.COMMIT_VALID}, state=clean, channel=local-dev-prototype)"
+        self.exe_path.write_text(
+            f"""#!/bin/sh
+echo executed >> "{self.canary_file}"
+if [ "$1" = "--version" ]; then
+  echo "{vline}"
+  exit 0
+fi
+if [ "$1" = "--probe-runtime" ]; then
+{probe_body}
+fi
+exit 0
+""",
+            encoding="utf-8",
+        )
+        os.chmod(self.exe_path, 0o755)
+
+    def _resign_and_sync_manifest(self) -> None:
+        subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(self.app_dir)], check=True, capture_output=True)
         self._write_manifest()
 
     def tearDown(self) -> None:
@@ -733,27 +903,172 @@ exit 0
 
     def test_negative_cli_version_mismatch_rejected(self) -> None:
         # Phase 1 passes cleanly, but CLI reports wrong commit
-        self.exe_path.write_text(
-            f"""#!/bin/sh
-echo executed > "{self.canary_file}"
-if [ "$1" = "--version" ]; then
-  echo "MandroiPlayer v0.1.0 (commit={'b'*40}, state=clean, channel=local-dev-prototype)"
-  exit 0
-fi
-echo "runtime_origin=LocalDevEnvironment"
-echo "bootable=true"
-""",
-            encoding="utf-8",
+        self._write_fake_exe(
+            version_line=f"MandroiPlayer v0.1.0 (commit={'b'*40}, state=clean, channel=local-dev-prototype)",
+            probe_body=(
+                f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
+                '  echo "runtime_origin=LocalDevEnvironment"\n'
+                '  echo "bootable=true"\n'
+                '  exit 0\n'
+            ),
         )
-        os.chmod(self.exe_path, 0o755)
-        subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(self.app_dir)], check=True, capture_output=True)
-        self._write_manifest()
+        self._resign_and_sync_manifest()
         with self._mock_provenance_ok():
             errs = verify_bundle_end_to_end(
                 self.dmg_path, self.manifest_path, self.mount_dir, self.repo_license,
                 self.COMMIT_VALID, True, verify_dmg_cmd=False, verify_cargo_meta=False,
             )
         self.assertTrue(any("CLI --version field 'source_commit' mismatch" in e for e in errs), errs)
+
+    # --- Invalid / Empty / Non-Object Manifest Negative Tests (ZERO binary execution!) ---
+
+    def _assert_invalid_manifest_rejected_without_exec(self, raw_content: str | None) -> list[str]:
+        if self.canary_file.exists():
+            self.canary_file.unlink()
+        if raw_content is None:
+            if self.manifest_path.exists():
+                self.manifest_path.unlink()
+        else:
+            self.manifest_path.write_text(raw_content, encoding="utf-8")
+        with self._mock_provenance_ok():
+            errs = verify_bundle_end_to_end(
+                self.dmg_path, self.manifest_path, self.mount_dir, self.repo_license,
+                self.COMMIT_VALID, True, verify_dmg_cmd=False, verify_cargo_meta=False,
+            )
+        self.assertTrue(len(errs) >= 1, f"Expected failure for manifest={raw_content!r}, got []")
+        self.assertFalse(
+            self.canary_file.exists(),
+            f"Binary execution count MUST be 0 for invalid manifest={raw_content!r}",
+        )
+        return errs
+
+    def test_negative_invalid_manifest_top_level_values_zero_exec(self) -> None:
+        cases = [
+            None,       # missing file
+            "",         # empty file
+            "{}",       # empty JSON object
+            "[]",       # empty list
+            "null",     # JSON null
+            "false",    # JSON boolean false
+            "0",        # JSON number 0
+            '""',       # empty JSON string
+            "[1]",      # non-empty list
+            '"wrong"',  # non-empty string
+            "1",        # non-zero number
+        ]
+        for raw in cases:
+            with self.subTest(manifest=raw):
+                self._assert_invalid_manifest_rejected_without_exec(raw)
+
+    def test_negative_manifest_artifacts_wrong_type_and_missing_fields_zero_exec(self) -> None:
+        # Case 1: artifacts is a list instead of object
+        bad1 = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        bad1["artifacts"] = []
+        errs1 = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad1))
+        self.assertTrue(any("artifacts" in e for e in errs1), errs1)
+
+        # Case 2: artifacts missing required keys
+        bad2 = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        bad2["artifacts"] = {"app_bundle": "dist/MandroiPlayer.app"}
+        errs2 = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad2))
+        self.assertTrue(any("dmg_size_bytes" in e for e in errs2), errs2)
+        self.assertTrue(any("dmg_sha256" in e for e in errs2), errs2)
+        self.assertTrue(any("executable_sha256" in e for e in errs2), errs2)
+
+        # Case 3: dmg_size_bytes is boolean instead of int
+        bad3 = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        bad3["artifacts"]["dmg_size_bytes"] = True
+        errs3 = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad3))
+        self.assertTrue(any("dmg_size_bytes" in e for e in errs3), errs3)
+
+    # --- Strict `--probe-runtime` Contract Negative & Dual Positive Tests ---
+
+    def _run_with_probe_body(self, probe_body: str) -> list[str]:
+        self._write_fake_exe(probe_body=probe_body)
+        self._resign_and_sync_manifest()
+        with self._mock_provenance_ok():
+            return verify_bundle_end_to_end(
+                self.dmg_path, self.manifest_path, self.mount_dir, self.repo_license,
+                self.COMMIT_VALID, True, verify_dmg_cmd=False, verify_cargo_meta=False,
+            )
+
+    def test_positive_probe_runtime_valid_missing_runtime_exit_2_passes(self) -> None:
+        errs = self._run_with_probe_body(
+            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
+            '  echo "runtime_origin=Missing"\n'
+            '  echo "bootable=false"\n'
+            '  echo "diagnostic=Error:MISSING_RUNTIME_ROOT SDK not found"\n'
+            '  exit 2\n'
+        )
+        self.assertEqual(errs, [], f"Valid missing-runtime diagnostic (bootable=false, rc=2) must pass: {errs}")
+
+    def test_negative_probe_runtime_wrong_exit_code_77_rejected(self) -> None:
+        errs = self._run_with_probe_body(
+            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
+            '  echo "runtime_origin=LocalDevEnvironment"\n'
+            '  echo "bootable=true"\n'
+            '  exit 77\n'
+        )
+        self.assertTrue(any("exit code invalid: rc=77" in e for e in errs), errs)
+
+    def test_negative_probe_runtime_wrong_traceability_fields_rejected(self) -> None:
+        errs = self._run_with_probe_body(
+            f'  echo "app=MandroiPlayer version=9.9.9 commit={"0"*40} dirty=dirty channel=wrong"\n'
+            '  echo "runtime_origin=LocalDevEnvironment"\n'
+            '  echo "bootable=true"\n'
+            '  exit 0\n'
+        )
+        self.assertTrue(any("field 'version' mismatch" in e for e in errs), errs)
+        self.assertTrue(any("field 'commit' mismatch" in e for e in errs), errs)
+        self.assertTrue(any("field 'dirty' mismatch" in e for e in errs), errs)
+        self.assertTrue(any("field 'channel' mismatch" in e for e in errs), errs)
+
+    def test_negative_probe_runtime_bogus_origin_rejected(self) -> None:
+        errs = self._run_with_probe_body(
+            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
+            '  echo "runtime_origin=bogus"\n'
+            '  echo "bootable=true"\n'
+            '  exit 0\n'
+        )
+        self.assertTrue(any("runtime_origin" in e and "bogus" in e for e in errs), errs)
+
+    def test_negative_probe_runtime_invalid_bootable_maybe_rejected(self) -> None:
+        errs = self._run_with_probe_body(
+            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
+            '  echo "runtime_origin=LocalDevEnvironment"\n'
+            '  echo "bootable=maybe"\n'
+            '  exit 0\n'
+        )
+        self.assertTrue(any("bootable" in e and "maybe" in e for e in errs), errs)
+
+    def test_negative_probe_runtime_contradictory_bootable_and_exit_code_rejected(self) -> None:
+        # bootable=true with exit code 2
+        errs1 = self._run_with_probe_body(
+            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
+            '  echo "runtime_origin=LocalDevEnvironment"\n'
+            '  echo "bootable=true"\n'
+            '  exit 2\n'
+        )
+        self.assertTrue(any("bootable=true requires exit code 0" in e for e in errs1), errs1)
+
+        # bootable=false with exit code 0
+        errs2 = self._run_with_probe_body(
+            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
+            '  echo "runtime_origin=Missing"\n'
+            '  echo "bootable=false"\n'
+            '  echo "diagnostic=Error:MISSING_RUNTIME_ROOT missing"\n'
+            '  exit 0\n'
+        )
+        self.assertTrue(any("bootable=false requires exit code 2" in e for e in errs2), errs2)
+
+        # bootable=false with exit code 2 but NO error diagnostics
+        errs3 = self._run_with_probe_body(
+            f'  echo "app=MandroiPlayer version=0.1.0 commit={self.COMMIT_VALID} dirty=clean channel=local-dev-prototype"\n'
+            '  echo "runtime_origin=Missing"\n'
+            '  echo "bootable=false"\n'
+            '  exit 2\n'
+        )
+        self.assertTrue(any("diagnostic=Error:" in e for e in errs3), errs3)
 
     # --- Repeatable missing-runtime GUI screenshot helper tests ---
 
