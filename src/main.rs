@@ -618,7 +618,7 @@ impl eframe::App for MandroiPlayerApp {
                         )
                     };
                     if let Some(l) = lock.clone() {
-                        self.live_state = if lifecycle::is_play_or_signin_foreground(&report.foreground_window) {
+                        self.live_state = if lifecycle::is_play_store_foreground(&report.foreground_window) {
                             LiveInstanceState::PlayStoreForeground {
                                 lock: l,
                                 foreground: report.foreground_window.clone(),
@@ -1303,5 +1303,16 @@ mod tests {
             },
         );
         assert!(play.contains("Play 在前景"), "{play}");
+
+        // Shared CLI/GUI predicate rejects fake Play packages and accepts exact com.android.vending
+        assert!(!lifecycle::is_play_store_foreground(
+            "mCurrentFocus=Window{1 u0 com.android.vending.fake/.Battle}"
+        ));
+        assert!(!lifecycle::is_play_store_foreground(
+            "mCurrentFocus=Window{2 u0 fake.com.android.vending/.Main}"
+        ));
+        assert!(lifecycle::is_play_store_foreground(
+            "mFocusedApp=ActivityRecord{3 u0 com.android.vending/.AssetBrowserActivity t9}"
+        ));
     }
 }

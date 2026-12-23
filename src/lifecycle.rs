@@ -421,7 +421,8 @@ pub fn verify_managed_instance_identity(
                 vm_still_running: true,
             });
         }
-        ProcessIdentityStatus::IdentityMismatch(reason) => {
+        ProcessIdentityStatus::PidReused(reason)
+        | ProcessIdentityStatus::IdentityMismatch(reason) => {
             return Err(LifecycleError {
                 stage: BootStage::WaitingForAdbTarget,
                 code: "PROCESS_IDENTITY_MISMATCH",
@@ -667,7 +668,7 @@ pub fn probe_live_instance_state(
                 };
             }
 
-            if is_play_or_signin_foreground(&focus) {
+            if is_play_store_foreground(&focus) {
                 LiveInstanceState::PlayStoreForeground {
                     lock,
                     foreground: focus,
@@ -873,29 +874,127 @@ pub fn extract_resumed_activity(dumpsys_activities: &str) -> Option<String> {
     None
 }
 
+const SYSTEM_HOME_PACKAGES: &[&str] = &[
+    "com.google.android.apps.nexuslauncher",
+    "com.android.launcher3",
+    "com.android.launcher2",
+    "com.android.launcher",
+];
+
+fn is_valid_android_package(pkg: &str) -> bool {
+    if !pkg.contains('.') {
+        return false;
+    }
+    pkg.split('.').all(|seg| {
+        !seg.is_empty()
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
+}
+
+/// Extracts exact `(package, activity)` from `mCurrentFocus`, `mFocusedApp`,
+/// `topResumedActivity`, or `mResumedActivity` lines.
+pub fn extract_focus_component(focus_line: &str) -> Option<(String, String)> {
+    for raw_tok in focus_line.split_whitespace() {
+        let trimmed = raw_tok.trim_matches(|c: char| matches!(c, '{' | '}' | ',' | ')' | '('));
+        let candidate = trimmed.rsplit('=').next().unwrap_or(trimmed);
+        let Some((pkg, act)) = candidate.split_once('/') else {
+            continue;
+        };
+        if is_valid_android_package(pkg)
+            && !act.is_empty()
+            && act
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$'))
+        {
+            return Some((pkg.to_owned(), act.to_owned()));
+        }
+    }
+    None
+}
+
+/// Shared exact Play Store foreground predicate used by BOTH CLI and GUI.
+/// Matches ONLY exact package `com.android.vending` (rejects `com.android.vending.fake` & `fake.com.android.vending`).
+pub fn is_play_store_foreground(focus: &str) -> bool {
+    extract_focus_component(focus).is_some_and(|(pkg, _)| pkg == PLAY_STORE_PKG)
+}
+
+/// Exact package check for Play Store or Google sign-in UI reached after launching Play Store.
 pub fn is_play_or_signin_foreground(focus: &str) -> bool {
-    focus.contains("com.android.vending")
-        || focus.contains("com.google.android.gms")
-        || focus.contains("com.google.android.gsf.login")
+    extract_focus_component(focus).is_some_and(|(pkg, _)| {
+        matches!(
+            pkg.as_str(),
+            PLAY_STORE_PKG | PLAY_SERVICES_PKG | "com.google.android.gsf.login"
+        )
+    })
+}
+
+/// Exact system HOME launcher check by package name (NEVER by matching `Launcher` in an Activity class name!).
+pub fn is_system_home_foreground(focus: &str, resolved_home_pkg: Option<&str>) -> bool {
+    let Some((pkg, act)) = extract_focus_component(focus) else {
+        return false;
+    };
+    if act.to_ascii_lowercase().contains("fallbackhome") {
+        return false;
+    }
+    if let Some(home_pkg) = resolved_home_pkg {
+        return pkg == home_pkg;
+    }
+    SYSTEM_HOME_PACKAGES.contains(&pkg.as_str())
+}
+
+fn query_default_home_package(
+    runner: &dyn CommandRunner,
+    adb: &Path,
+    serial: &str,
+    timeout: Duration,
+) -> Option<String> {
+    let res = runner
+        .run(
+            adb,
+            &adb_args(
+                serial,
+                &[
+                    "shell",
+                    "pm",
+                    "resolve-activity",
+                    "--brief",
+                    "-c",
+                    "android.intent.category.HOME",
+                    "-a",
+                    "android.intent.action.MAIN",
+                ],
+            ),
+            timeout,
+        )
+        .ok()?;
+    if !res.success {
+        return None;
+    }
+    for line in res.stdout.lines().rev() {
+        if let Some((pkg, act)) = extract_focus_component(line) {
+            if !act.to_ascii_lowercase().contains("fallbackhome") {
+                return Some(pkg);
+            }
+        }
+    }
+    None
 }
 
 /// Interactive foreground readiness check:
-/// - On fresh boot: accepts Launcher/Home or Play/GMS (rejecting `FallbackHome` / `null`).
+/// - On fresh boot: accepts system HOME launcher or Play/GMS (rejecting `FallbackHome` / `null`).
 /// - On reconnect to an already-running VM: accepts ANY non-null, non-`FallbackHome` foreground app
-///   (including games, Play Store, Settings, Launcher).
+///   (including games such as `org.example.game/.LauncherActivity`, Play Store, Settings, Launcher).
 pub fn is_interactive_foreground(focus: &str, reconnecting: bool) -> bool {
     let lower = focus.to_ascii_lowercase();
     if lower.contains("fallbackhome") || lower.contains("null") || lower.trim().is_empty() {
         return false;
     }
     if reconnecting {
-        return true;
+        return extract_focus_component(focus).is_some() || !focus.trim().is_empty();
     }
-    lower.contains("launcher")
-        || lower.contains("nexuslauncher")
-        || lower.contains("home")
-        || lower.contains("com.android.vending")
-        || lower.contains("com.google.android.gms")
+    is_system_home_foreground(focus, None) || is_play_or_signin_foreground(focus)
 }
 
 /// End-to-end bootstrap with atomic cross-process mutex, pinned system image,
@@ -1386,9 +1485,16 @@ where
         .map(|r| r.stdout.replace('\n', " / "))
         .unwrap_or_default();
 
-    // Stage 5: On fresh boot (or if not already in Play/game on reconnect), open Play Store.
-    // On reconnect: if user already has Play Store or a game in foreground, keep VM alive even if Play launch fails!
-    let foreground_window = if reconnected && !current_focus.is_empty() && !is_launcher_only(&current_focus) {
+    // Stage 5: On fresh boot, open Play Store.
+    // On reconnect: if user has ANY non-HOME foreground app (including games whose Activity is named `.LauncherActivity`),
+    // preserve it without sending `monkey`! Only open Play Store if currently on system HOME launcher.
+    let is_on_system_home = if reconnected && !current_focus.is_empty() {
+        let resolved_home = query_default_home_package(runner, adb, &lock.serial, timeouts.command_timeout);
+        is_system_home_foreground(&current_focus, resolved_home.as_deref())
+    } else {
+        true
+    };
+    let foreground_window = if reconnected && !current_focus.is_empty() && !is_on_system_home {
         on_stage(
             BootStage::Ready,
             &format!("已安全重連至執行中的受管裝置（前景：{current_focus}）。"),
@@ -1426,11 +1532,6 @@ where
     })
 }
 
-fn is_launcher_only(focus: &str) -> bool {
-    let lower = focus.to_ascii_lowercase();
-    lower.contains("launcher") || lower.contains("nexuslauncher")
-}
-
 /// Safely shuts down ONLY the 4D-verified managed isolated instance.
 /// Retains lockfile if identity is ambiguous OR if process exit is not confirmed!
 pub fn safe_shutdown(
@@ -1448,7 +1549,7 @@ pub fn safe_shutdown(
         vm_still_running: false,
     })?;
 
-    let _op_guard = OperationMutexGuard::try_acquire(store, avd_id, "shutdown").map_err(|e| {
+    let op_guard = OperationMutexGuard::try_acquire(store, avd_id, "shutdown").map_err(|e| {
         LifecycleError {
             stage: BootStage::Stopping,
             code: "OPERATION_IN_PROGRESS",
@@ -1458,6 +1559,17 @@ pub fn safe_shutdown(
         }
     })?;
 
+    safe_shutdown_locked(runner, probe, store, avd_id, timeouts, &op_guard)
+}
+
+fn safe_shutdown_locked(
+    runner: &dyn CommandRunner,
+    probe: &RuntimeProbe,
+    store: &IsolatedStore,
+    avd_id: &str,
+    timeouts: &LifecycleTimeouts,
+    _op_guard: &OperationMutexGuard,
+) -> Result<String, LifecycleError> {
     let lock = match store.read_lock(avd_id) {
         Ok(Some(l)) => l,
         Ok(None) => return Ok("目前沒有執行中的受管隔離裝置。".into()),
@@ -1473,9 +1585,10 @@ pub fn safe_shutdown(
     };
 
     // Step 1: Verify OS process identity BEFORE any kill attempt.
-    // Strictly distinguish `ConfirmedDead` from `QueryUnavailable` and `IdentityMismatch`!
+    // Strictly distinguish `ConfirmedDead` from `QueryUnavailable`, `PidReused`, and `IdentityMismatch`!
     match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
         ProcessIdentityStatus::ConfirmedDead => {
+            verify_lock_generation_unchanged(store, avd_id, Some(&lock), BootStage::Stopping)?;
             let removed = store.clear_lock_and_avd_stale_locks(avd_id).unwrap_or(0);
             return Ok(format!(
                 "受管行程（PID {}）已確認退出，已安全清理 {} 筆失效鎖檔。",
@@ -1494,7 +1607,8 @@ pub fn safe_shutdown(
                 vm_still_running: true,
             });
         }
-        ProcessIdentityStatus::IdentityMismatch(reason) => {
+        ProcessIdentityStatus::PidReused(reason)
+        | ProcessIdentityStatus::IdentityMismatch(reason) => {
             return Err(LifecycleError {
                 stage: BootStage::Stopping,
                 code: "PROCESS_IDENTITY_MISMATCH",
@@ -1544,7 +1658,8 @@ pub fn safe_shutdown(
                         vm_still_running: true,
                     });
                 }
-                ProcessIdentityStatus::IdentityMismatch(reason) => {
+                ProcessIdentityStatus::PidReused(reason)
+                | ProcessIdentityStatus::IdentityMismatch(reason) => {
                     return Err(LifecycleError {
                         stage: BootStage::Stopping,
                         code: "PROCESS_IDENTITY_MISMATCH",
@@ -1560,16 +1675,12 @@ pub fn safe_shutdown(
         }
         // ONLY genuine ADB offline (`TARGET_NOT_ONLINE`, after `adb devices -l` succeeded cleanly)
         // may fall back to SIGTERM, and ONLY after freshly re-verifying full OS process identity!
-        // Query failures (`AVD_PATH_QUERY_FAILED`, `AVD_NAME_QUERY_FAILED`, `ADB_LIST_FAILED`),
-        // dead/missing snapshots, or identity conflicts MUST NEVER fall back to SIGTERM!
         Err(err) if err.code == "TARGET_NOT_ONLINE" => {
             match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
                 ProcessIdentityStatus::AliveVerified(_) => {
                     runner.kill_pid(lock.pid);
                 }
-                ProcessIdentityStatus::ConfirmedDead => {
-                    // Process exited cleanly on its own — proceed to Step 3 lock cleanup without sending SIGTERM
-                }
+                ProcessIdentityStatus::ConfirmedDead => {}
                 ProcessIdentityStatus::QueryUnavailable(reason) => {
                     return Err(LifecycleError {
                         stage: BootStage::Stopping,
@@ -1582,7 +1693,8 @@ pub fn safe_shutdown(
                         vm_still_running: true,
                     });
                 }
-                ProcessIdentityStatus::IdentityMismatch(reason) => {
+                ProcessIdentityStatus::PidReused(reason)
+                | ProcessIdentityStatus::IdentityMismatch(reason) => {
                     return Err(LifecycleError {
                         stage: BootStage::Stopping,
                         code: "PROCESS_IDENTITY_MISMATCH",
@@ -1597,20 +1709,33 @@ pub fn safe_shutdown(
             }
         }
         Err(err) => {
-            // Strictly refuse ANY stop signal (`emu kill` or `SIGTERM`) on query errors,
-            // path verification errors, missing snapshots, or identity mismatches!
             return Err(err);
         }
     }
 
-    // Step 3: Wait until process is strictly confirmed Dead; NEVER delete lock if still alive or query unavailable!
+    // Step 3: Post-stop confirmation strictly distinguishes 4 outcomes:
+    //  1. `ConfirmedDead` -> confirmed exited -> break & clear lock.
+    //  2. `PidReused` (different non-empty `lstart`) -> original PID exited & OS reused PID -> break & clear lock.
+    //  3. `IdentityMismatch` (SAME PID + SAME `lstart`, changed/truncated args) -> CANNOT confirm exit -> retain lock & error!
+    //  4. `QueryUnavailable` -> CANNOT confirm exit -> retain lock & error!
     let deadline = Instant::now() + timeouts.shutdown_timeout;
     loop {
         match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
-            ProcessIdentityStatus::ConfirmedDead => break,
-            ProcessIdentityStatus::IdentityMismatch(_) => {
-                // Original verified PID (which we just stopped) exited and another unrelated process took its PID
-                break;
+            ProcessIdentityStatus::ConfirmedDead | ProcessIdentityStatus::PidReused(_) => break,
+            ProcessIdentityStatus::IdentityMismatch(reason) => {
+                if Instant::now() >= deadline {
+                    return Err(LifecycleError {
+                        stage: BootStage::Stopping,
+                        code: "SHUTDOWN_UNCONFIRMED",
+                        message: format!(
+                            "關機後 PID {}（啟動時間未變）之命令列參數改變或不完整（{reason}），無法確認原行程已退出，已保留鎖檔。",
+                            lock.pid
+                        ),
+                        remediation: "請確認模擬器是否仍存活並稍後重試安全關機，切勿在未確認退出時清鎖。".into(),
+                        vm_still_running: true,
+                    });
+                }
+                runner.sleep(timeouts.poll_interval);
             }
             ProcessIdentityStatus::QueryUnavailable(reason) => {
                 if Instant::now() >= deadline {
@@ -1629,11 +1754,11 @@ pub fn safe_shutdown(
             }
             ProcessIdentityStatus::AliveVerified(_) => {
                 if Instant::now() >= deadline {
-                    // Re-verified AliveVerified right here before sending SIGTERM
                     runner.kill_pid(lock.pid);
                     runner.sleep(Duration::from_millis(400));
                     match evaluate_process_identity(&lock, runner.inspect_process(lock.pid)) {
-                        ProcessIdentityStatus::ConfirmedDead => break,
+                        ProcessIdentityStatus::ConfirmedDead
+                        | ProcessIdentityStatus::PidReused(_) => break,
                         _ => {
                             return Err(LifecycleError {
                                 stage: BootStage::Stopping,
@@ -1653,6 +1778,7 @@ pub fn safe_shutdown(
         }
     }
 
+    verify_lock_generation_unchanged(store, avd_id, Some(&lock), BootStage::Stopping)?;
     let removed = store
         .clear_lock_and_avd_stale_locks(avd_id)
         .map_err(|e| LifecycleError {
@@ -1668,11 +1794,60 @@ pub fn safe_shutdown(
     ))
 }
 
+/// Defense-in-depth generation guard: verifies the on-disk lock still matches the exact generation
+/// (`instance_uid`, `pid`, `process_lstart`) we inspected (or still has NO lock when `expected` is `None`).
+fn verify_lock_generation_unchanged(
+    store: &IsolatedStore,
+    avd_id: &str,
+    expected: Option<&InstanceLock>,
+    stage: BootStage,
+) -> Result<(), LifecycleError> {
+    let lock_path = store.lock_path(avd_id).map_err(|e| LifecycleError {
+        stage,
+        code: "LOCK_PATH_INVALID",
+        message: e,
+        remediation: "檢查隔離資料目錄。".into(),
+        vm_still_running: false,
+    })?;
+    match expected {
+        None => {
+            if lock_path.exists() {
+                return Err(LifecycleError {
+                    stage,
+                    code: "LOCK_GENERATION_CHANGED",
+                    message: "復原期間偵測到新的受管實例鎖檔已建立，已立即中止清理以保護新實例。".into(),
+                    remediation: "請先重新檢視目前執行中之新實例狀態，切勿強制刪除其鎖檔。".into(),
+                    vm_still_running: true,
+                });
+            }
+        }
+        Some(exp) => match store.read_lock(avd_id) {
+            Ok(Some(cur))
+                if cur.instance_uid == exp.instance_uid
+                    && cur.pid == exp.pid
+                    && cur.process_lstart == exp.process_lstart => {}
+            _ => {
+                return Err(LifecycleError {
+                    stage,
+                    code: "LOCK_GENERATION_CHANGED",
+                    message: format!(
+                        "鎖檔世代已變更（原 UID={} / PID={} 已不再是磁碟上現行實例），已立即中止清理以保護新實例。",
+                        exp.instance_uid, exp.pid
+                    ),
+                    remediation: "新實例已接管本隔離目錄，其管理鎖與 QEMU 鎖均已完整保留。".into(),
+                    vm_still_running: true,
+                });
+            }
+        },
+    }
+    Ok(())
+}
+
 /// Safe recovery:
-/// - Acquires OS-level atomic `flock` operation mutex
-/// - NEVER deletes locks when identity is unknown (corrupt/legacy lock, missing fields/lstart,
-///   query unavailable, or PID identity conflict)
-/// - ONLY cleans locks when process is strictly `ConfirmedDead` or no managed lock exists
+/// - Acquires OS-level atomic `flock` operation mutex BEFORE reading/inspecting ANY lock
+/// - Performs lock read, identity decision, and cleanup inside ONE critical section
+/// - Re-verifies lock generation (`instance_uid` / `pid` / `process_lstart`, or absence of new lock)
+///   right before clearing any lockfile so a replacement instance can NEVER lose its locks
 pub fn safe_recover(
     runner: &dyn CommandRunner,
     probe: &RuntimeProbe,
@@ -1688,10 +1863,21 @@ pub fn safe_recover(
         vm_still_running: false,
     })?;
 
+    // CRITICAL: Acquire atomic operation mutex FIRST so read -> inspect -> cleanup are atomic!
+    let op_guard = OperationMutexGuard::try_acquire(store, avd_id, "recover").map_err(|e| {
+        LifecycleError {
+            stage: BootStage::Preflight,
+            code: "OPERATION_IN_PROGRESS",
+            message: e,
+            remediation: "請等待其他操作完成後重試。".into(),
+            vm_still_running: false,
+        }
+    })?;
+
     match store.inspect_lock(avd_id, |pid| runner.inspect_process(pid)) {
         LockInspection::ActiveManaged(_) => {
-            // Delegate cleanly to safe_shutdown (which acquires its own mutex and verifies 4D identity)
-            safe_shutdown(runner, probe, store, avd_id, timeouts)
+            // Stay inside the SAME held `op_guard` — never drop mutex between inspect and shutdown!
+            safe_shutdown_locked(runner, probe, store, avd_id, timeouts, &op_guard)
         }
         LockInspection::UnreadableOrCorrupt(reason) => Err(LifecycleError {
             stage: BootStage::Preflight,
@@ -1721,15 +1907,8 @@ pub fn safe_recover(
             vm_still_running: false,
         }),
         LockInspection::NoLock => {
-            let _op_guard = OperationMutexGuard::try_acquire(store, avd_id, "recover").map_err(
-                |e| LifecycleError {
-                    stage: BootStage::Preflight,
-                    code: "OPERATION_IN_PROGRESS",
-                    message: e,
-                    remediation: "請等待其他操作完成後重試。".into(),
-                    vm_still_running: false,
-                },
-            )?;
+            // Re-verify no new instance lock appeared before cleaning orphaned AVD locks
+            verify_lock_generation_unchanged(store, avd_id, None, BootStage::Preflight)?;
             let removed = store
                 .clear_lock_and_avd_stale_locks(avd_id)
                 .map_err(|e| LifecycleError {
@@ -1744,15 +1923,8 @@ pub fn safe_recover(
             ))
         }
         LockInspection::StaleDead { lock } => {
-            let _op_guard = OperationMutexGuard::try_acquire(store, avd_id, "recover").map_err(
-                |e| LifecycleError {
-                    stage: BootStage::Preflight,
-                    code: "OPERATION_IN_PROGRESS",
-                    message: e,
-                    remediation: "請等待其他操作完成後重試。".into(),
-                    vm_still_running: false,
-                },
-            )?;
+            // Re-verify the exact lock generation (UID + PID + lstart) is still on disk before clearing!
+            verify_lock_generation_unchanged(store, avd_id, Some(&lock), BootStage::Preflight)?;
             let removed = store
                 .clear_lock_and_avd_stale_locks(avd_id)
                 .map_err(|e| LifecycleError {
@@ -1771,31 +1943,55 @@ pub fn safe_recover(
 }
 
 // ============================================================================
-// Strict `wm size` / `wm density` Effective Value & Orientation Parsers
+// Strict `wm size` / `wm density` Tri-State Effective Value & Orientation Parsers
 // ============================================================================
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OverrideValue<T> {
+    Absent,
+    Valid(T),
+    Unparseable(String),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WmSizeState {
     pub physical: Option<(u32, u32)>,
-    pub override_size: Option<(u32, u32)>,
+    pub override_size: OverrideValue<(u32, u32)>,
 }
 
 impl WmSizeState {
-    /// Returns the actual effective display size: `Override size` when present, otherwise `Physical size`.
-    pub fn effective(&self) -> Option<(u32, u32)> {
-        self.override_size.or(self.physical)
+    /// Returns the actual effective display size:
+    /// - `OverrideValue::Unparseable` -> explicit `Err` (NEVER silently falls back to Physical!)
+    /// - `OverrideValue::Valid` -> `Ok(override_dims)`
+    /// - `OverrideValue::Absent` -> `Ok(physical_dims)` or `Err`
+    pub fn effective(&self) -> Result<(u32, u32), String> {
+        match &self.override_size {
+            OverrideValue::Unparseable(raw) => Err(format!("無法解析 Override size 行：'{raw}'")),
+            OverrideValue::Valid(dims) => Ok(*dims),
+            OverrideValue::Absent => self
+                .physical
+                .ok_or_else(|| "找不到有效的 Physical size".into()),
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WmDensityState {
     pub physical: Option<u32>,
-    pub override_density: Option<u32>,
+    pub override_density: OverrideValue<u32>,
 }
 
 impl WmDensityState {
-    pub fn effective(&self) -> Option<u32> {
-        self.override_density.or(self.physical)
+    pub fn effective(&self) -> Result<u32, String> {
+        match &self.override_density {
+            OverrideValue::Unparseable(raw) => {
+                Err(format!("無法解析 Override density 行：'{raw}'"))
+            }
+            OverrideValue::Valid(d) => Ok(*d),
+            OverrideValue::Absent => self
+                .physical
+                .ok_or_else(|| "找不到有效的 Physical density".into()),
+        }
     }
 }
 
@@ -1806,13 +2002,16 @@ fn parse_wxh(val: &str) -> Option<(u32, u32)> {
 
 pub fn parse_wm_size(output: &str) -> WmSizeState {
     let mut physical = None;
-    let mut override_size = None;
+    let mut override_size = OverrideValue::Absent;
     for line in output.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("Physical size:") {
             physical = parse_wxh(rest);
         } else if let Some(rest) = t.strip_prefix("Override size:") {
-            override_size = parse_wxh(rest);
+            override_size = match parse_wxh(rest) {
+                Some(dims) => OverrideValue::Valid(dims),
+                None => OverrideValue::Unparseable(t.to_owned()),
+            };
         }
     }
     WmSizeState {
@@ -1823,13 +2022,16 @@ pub fn parse_wm_size(output: &str) -> WmSizeState {
 
 pub fn parse_wm_density(output: &str) -> WmDensityState {
     let mut physical = None;
-    let mut override_density = None;
+    let mut override_density = OverrideValue::Absent;
     for line in output.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("Physical density:") {
             physical = rest.trim().parse().ok();
         } else if let Some(rest) = t.strip_prefix("Override density:") {
-            override_density = rest.trim().parse().ok();
+            override_density = match rest.trim().parse::<u32>() {
+                Ok(d) => OverrideValue::Valid(d),
+                Err(_) => OverrideValue::Unparseable(t.to_owned()),
+            };
         }
     }
     WmDensityState {
@@ -1916,15 +2118,13 @@ pub fn apply_managed_display(
         });
     }
     let parsed_size = parse_wm_size(&size_check.stdout);
-    let Some((eff_w, eff_h)) = parsed_size.effective() else {
-        return Err(LifecycleError {
-            stage: BootStage::Ready,
-            code: "DISPLAY_VERIFY_FAILED",
-            message: format!("無法解析 wm size 輸出：{}", size_check.stdout),
-            remediation: "請稍後重試。".into(),
-            vm_still_running: true,
-        });
-    };
+    let (eff_w, eff_h) = parsed_size.effective().map_err(|reason| LifecycleError {
+        stage: BootStage::Ready,
+        code: "DISPLAY_VERIFY_FAILED",
+        message: format!("無法解析 wm size 輸出（{reason}）：{}", size_check.stdout),
+        remediation: "偵測到無效或未解析的 Override size，已拒絕假報套用成功。".into(),
+        vm_still_running: true,
+    })?;
     if (eff_w, eff_h) != (target_w, target_h) {
         return Err(LifecycleError {
             stage: BootStage::Ready,
@@ -2040,12 +2240,15 @@ pub fn reset_managed_display(
             vm_still_running: true,
         })?;
     let parsed_size = parse_wm_size(&size_check.stdout);
-    if !size_check.success || parsed_size.override_size.is_some() || parsed_size.physical.is_none() {
+    if !size_check.success
+        || parsed_size.override_size != OverrideValue::Absent
+        || parsed_size.physical.is_none()
+    {
         return Err(LifecycleError {
             stage: BootStage::Ready,
             code: "DISPLAY_RESET_VERIFY_FAILED",
             message: format!(
-                "還原顯示驗證失敗：仍殘留 Override size 或無有效 Physical size（Physical={:?}, Override={:?}）。",
+                "還原顯示驗證失敗：仍殘留或無法解析 Override size，或無有效 Physical size（Physical={:?}, Override={:?}）。",
                 parsed_size.physical, parsed_size.override_size
             ),
             remediation: "請重新點選「還原顯示」或重啟受管裝置。".into(),
@@ -2064,14 +2267,14 @@ pub fn reset_managed_display(
         })?;
     let parsed_density = parse_wm_density(&density_check.stdout);
     if !density_check.success
-        || parsed_density.override_density.is_some()
-        || parsed_density.effective().is_none()
+        || parsed_density.override_density != OverrideValue::Absent
+        || parsed_density.effective().is_err()
     {
         return Err(LifecycleError {
             stage: BootStage::Ready,
             code: "DISPLAY_RESET_VERIFY_FAILED",
             message: format!(
-                "還原密度驗證失敗：仍殘留 Override density 或無有效密度（Physical={:?}, Override={:?}）。",
+                "還原密度驗證失敗：仍殘留或無法解析 Override density，或無有效密度（Physical={:?}, Override={:?}）。",
                 parsed_density.physical, parsed_density.override_density
             ),
             remediation: "請重新點選「還原顯示」。".into(),
@@ -2370,7 +2573,8 @@ pub fn toggle_managed_fullscreen(
                 vm_still_running: true,
             });
         }
-        ProcessIdentityStatus::IdentityMismatch(reason) => {
+        ProcessIdentityStatus::PidReused(reason)
+        | ProcessIdentityStatus::IdentityMismatch(reason) => {
             return Err(LifecycleError {
                 stage: BootStage::Ready,
                 code: "PROCESS_IDENTITY_MISMATCH",
@@ -2466,6 +2670,7 @@ mod tests {
         calls: Arc<Mutex<Vec<String>>>,
         procs: Arc<Mutex<HashMap<u32, ProcessSnapshot>>>,
         inspect_overrides: Arc<Mutex<VecDeque<ProcessQuery>>>,
+        on_inspect_hook: Arc<Mutex<Option<Box<dyn FnMut(u32) + Send>>>>,
         early_exit: Option<String>,
         spawned_pid: u32,
         refuse_death: bool,
@@ -2479,11 +2684,16 @@ mod tests {
                 calls: Arc::new(Mutex::new(Vec::new())),
                 procs: Arc::new(Mutex::new(HashMap::new())),
                 inspect_overrides: Arc::new(Mutex::new(VecDeque::new())),
+                on_inspect_hook: Arc::new(Mutex::new(None)),
                 early_exit: None,
                 spawned_pid: 55123,
                 refuse_death: false,
                 lstart_value: "Mon Dec 22 23:00:00 2026".into(),
             }
+        }
+
+        fn set_on_inspect_hook(&self, hook: impl FnMut(u32) + Send + 'static) {
+            *self.on_inspect_hook.lock().unwrap() = Some(Box::new(hook));
         }
 
         fn set_resp(&self, args_key: &str, stdout: &str) {
@@ -2633,6 +2843,10 @@ mod tests {
         }
 
         fn inspect_process(&self, pid: u32) -> ProcessQuery {
+            let hook_opt = self.on_inspect_hook.lock().unwrap().take();
+            if let Some(mut hook) = hook_opt {
+                hook(pid);
+            }
             if let Some(q) = self.inspect_overrides.lock().unwrap().pop_front() {
                 return q;
             }
@@ -3857,6 +4071,413 @@ while left and time.monotonic()<end:
         );
         let s4 = probe_live_instance_state(&mock, &probe, &store, DEFAULT_INSTANCE_ID, Duration::from_secs(1));
         assert!(matches!(s4, LiveInstanceState::PlayStoreForeground { .. }), "{s4:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ========================================================================
+    // Round-3 Independent Regression Tests (6 mandatory fixes + positive controls)
+    // ========================================================================
+
+    #[test]
+    fn regression_r3_replacement_during_recovery_protects_new_instance_and_nolock_branch() {
+        // Subcase A: Dead PID 111 lock -> during recovery's inspect_process:
+        // (1) Concurrent bootstrap attempt is immediately blocked by held `OperationMutexGuard`!
+        // (2) Even if a non-locking writer replaces disk lock with live PID 222 + QEMU lock,
+        //     generation re-check aborts recovery & preserves PID 222's locks & userdata!
+        let (dir, store) = temp_store("r3-replace-recover");
+        let avd = store.avd_dir(DEFAULT_INSTANCE_ID).unwrap();
+        fs::create_dir_all(&avd).unwrap();
+        let userdata = avd.join("userdata-qemu.img");
+        fs::write(&userdata, b"important-userdata").unwrap();
+        let qemu_lock = avd.join("hardware-qemu.ini.lock");
+        fs::write(&qemu_lock, "old-111").unwrap();
+
+        let canon_root = store.canonical_data_root().unwrap();
+        let canon_avd = fs::canonicalize(&avd).unwrap();
+        let old_lock = InstanceLock::new(
+            DEFAULT_INSTANCE_ID,
+            canon_root.clone(),
+            canon_avd.clone(),
+            111,
+            "Mon Dec 22 22:00:00 2026".into(),
+            5620,
+        );
+        store.write_lock(&old_lock).unwrap();
+
+        let mock = MockRunner::new();
+        let concurrent_err = Arc::new(Mutex::new(None::<&'static str>));
+        let concurrent_err_clone = Arc::clone(&concurrent_err);
+        let store_clone = store.clone();
+        let mock_clone = mock.clone();
+        let qemu_clone = qemu_lock.clone();
+        let canon_root_clone = canon_root.clone();
+        let canon_avd_clone = canon_avd.clone();
+
+        mock.set_on_inspect_hook(move |pid| {
+            assert_eq!(pid, 111);
+            // 1. Concurrent launcher MUST be blocked because safe_recover ALREADY holds flock!
+            let boot_res = bootstrap_and_open_play(
+                &mock_clone,
+                &fake_bootable_probe(),
+                &store_clone,
+                &InstanceProfile::default(),
+                true,
+                &fast_timeouts(),
+                |_, _| {},
+            );
+            *concurrent_err_clone.lock().unwrap() = boot_res.err().map(|e| e.code);
+
+            // 2. Also simulate an out-of-band lock replacement to live PID 222 + new QEMU lock!
+            let new_lock = InstanceLock::new(
+                DEFAULT_INSTANCE_ID,
+                canon_root_clone.clone(),
+                canon_avd_clone.clone(),
+                222,
+                "Tue Dec 23 04:00:00 2026".into(),
+                5620,
+            );
+            store_clone.write_lock(&new_lock).unwrap();
+            fs::write(&qemu_clone, "live-222").unwrap();
+            mock_clone.register_proc(
+                222,
+                "Tue Dec 23 04:00:00 2026",
+                &format!("qemu-system-aarch64 -avd {DEFAULT_INSTANCE_ID} -port 5620"),
+            );
+            mock_clone.set_resp("devices -l", "List of devices attached\nemulator-5620 device");
+            mock_clone.set_resp("-s emulator-5620 emu avd name", DEFAULT_INSTANCE_ID);
+            mock_clone.set_resp(
+                "-s emulator-5620 emu avd path",
+                &format!("{}\nOK", canon_avd_clone.display()),
+            );
+        });
+
+        let rec_err = safe_recover(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap_err();
+        assert_eq!(*concurrent_err.lock().unwrap(), Some("OPERATION_IN_PROGRESS"));
+        assert_eq!(rec_err.code, "LOCK_GENERATION_CHANGED");
+        assert!(mock.has_proc(222), "new PID 222 must remain alive");
+        let cur_lock = store.read_lock(DEFAULT_INSTANCE_ID).unwrap().expect("PID 222 lock must remain");
+        assert_eq!(cur_lock.pid, 222);
+        assert!(qemu_lock.exists(), "PID 222 QEMU lock must remain");
+        assert_eq!(fs::read(&userdata).unwrap(), b"important-userdata");
+        // Verify PID 222 is still fully manageable!
+        verify_managed_instance_identity(
+            &mock,
+            Path::new("/fake/adb"),
+            &store,
+            &cur_lock,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+
+        // Subcase B: Initial NoLock -> new instance PID 222 created before cleanup -> generation guard aborts!
+        let (dir_b, store_b) = temp_store("r3-nolock-replace");
+        let avd_b = store_b.avd_dir(DEFAULT_INSTANCE_ID).unwrap();
+        fs::create_dir_all(&avd_b).unwrap();
+        let qemu_b = avd_b.join("hardware-qemu.ini.lock");
+        fs::write(&qemu_b, "live-222-b").unwrap();
+        let userdata_b = avd_b.join("userdata-qemu.img");
+        fs::write(&userdata_b, b"userdata-b").unwrap();
+        // Initially NoLock -> new lock written before cleanup -> verify_lock_generation_unchanged(None) MUST reject!
+        let lock_b = InstanceLock::new(
+            DEFAULT_INSTANCE_ID,
+            store_b.canonical_data_root().unwrap(),
+            fs::canonicalize(&avd_b).unwrap(),
+            222,
+            "Tue Dec 23 04:01:00 2026".into(),
+            5622,
+        );
+        store_b.write_lock(&lock_b).unwrap();
+        let gen_err = verify_lock_generation_unchanged(
+            &store_b,
+            DEFAULT_INSTANCE_ID,
+            None,
+            BootStage::Preflight,
+        )
+        .unwrap_err();
+        assert_eq!(gen_err.code, "LOCK_GENERATION_CHANGED");
+        assert!(store_b.read_lock(DEFAULT_INSTANCE_ID).unwrap().is_some());
+        assert!(qemu_b.exists());
+        assert_eq!(fs::read(&userdata_b).unwrap(), b"userdata-b");
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn regression_r3_post_stop_changed_args_retains_lock_and_fails_while_confirmed_dead_succeeds() {
+        let (dir, store) = temp_store("r3-post-stop-args");
+        let mut mock = MockRunner::new();
+        mock.refuse_death = true;
+        let lock = setup_live_instance(&store, &mock, 222, 5620);
+        mock.set_resp("-s emulator-5620 emu kill", "OK");
+
+        let valid_snap = ProcessSnapshot {
+            pid: 222,
+            lstart: lock.process_lstart.clone(),
+            command: format!("qemu-system-aarch64 -avd {DEFAULT_INSTANCE_ID} -port 5620"),
+        };
+        // Pre-stop checks (Step 1, verify_managed_instance_identity, pre-emu-kill re-verify) succeed
+        mock.push_inspect_override(ProcessQuery::Found(valid_snap.clone()));
+        mock.push_inspect_override(ProcessQuery::Found(valid_snap.clone()));
+        mock.push_inspect_override(ProcessQuery::Found(valid_snap));
+        // Post-stop: SAME PID & SAME lstart, but truncated/changed args!
+        mock.register_proc(222, &lock.process_lstart, "qemu-system-aarch64 -avd truncated");
+
+        let err = safe_shutdown(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "SHUTDOWN_UNCONFIRMED");
+        assert!(err.vm_still_running);
+        assert!(
+            store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists(),
+            "lock MUST be retained when post-stop args changed with same PID+lstart"
+        );
+        assert!(
+            !mock.recorded_calls().iter().any(|c| c.contains("KILL_PID")),
+            "must NOT blindly send SIGTERM to truncated/unverified args"
+        );
+
+        // Positive control: once genuinely ConfirmedDead, shutdown succeeds and clears lock
+        mock.procs.lock().unwrap().remove(&222);
+        let ok = safe_shutdown(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            DEFAULT_INSTANCE_ID,
+            &fast_timeouts(),
+        )
+        .unwrap();
+        assert!(ok.contains("已確認退出"), "{ok}");
+        assert!(!store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regression_r3_ambiguous_tokens_refuses_shutdown_and_fullscreen_with_zero_side_effects() {
+        let cases = [
+            ("conflict_avd_only", format!("qemu-system-aarch64 -avd {DEFAULT_INSTANCE_ID} -avd other -port 5620")),
+            ("conflict_port_only", format!("qemu-system-aarch64 -avd {DEFAULT_INSTANCE_ID} -port 5620 -port 5630")),
+            ("conflict_ports_pair", format!("qemu-system-aarch64 -avd {DEFAULT_INSTANCE_ID} -port 5620 -ports 5630,5631")),
+            ("conflict_both", format!("qemu-system-aarch64 -avd {DEFAULT_INSTANCE_ID} -avd other -port 5620 -port 5630")),
+        ];
+
+        for (label, bad_cmd) in cases {
+            let (dir, store) = temp_store(&format!("r3-ambig-{label}"));
+            let mock = MockRunner::new();
+            let lock = setup_live_instance(&store, &mock, 222, 5620);
+            // Replace process command with ambiguous/contradictory flags
+            mock.register_proc(222, &lock.process_lstart, &bad_cmd);
+            // Fullscreen mock query/toggle prepared so any accidental call would be visible
+            mock.set_resp(
+                "OSASCRIPT_QUERY 222",
+                &format!("222\t1\tAndroid Emulator - {DEFAULT_INSTANCE_ID}:5620"),
+            );
+            mock.set_resp("OSASCRIPT_TOGGLE 222 5620 1", "已進入全螢幕");
+
+            // 1. Fullscreen entry point MUST reject with 0 OSASCRIPT_TOGGLE calls!
+            let fs_err = toggle_managed_fullscreen(
+                &mock,
+                Path::new("/fake/adb"),
+                &store,
+                &lock,
+                Duration::from_secs(1),
+            )
+            .unwrap_err();
+            assert_eq!(fs_err.code, "PROCESS_IDENTITY_MISMATCH", "{label}: {fs_err}");
+            assert_eq!(
+                mock.recorded_calls()
+                    .iter()
+                    .filter(|c| c.starts_with("OSASCRIPT_TOGGLE"))
+                    .count(),
+                0,
+                "{label}: fullscreen must have 0 side-effect calls"
+            );
+
+            // 2. Offline shutdown entry point MUST reject with 0 KILL_PID and 0 emu kill calls!
+            mock.responses.lock().unwrap().remove("devices -l");
+            mock.set_resp("devices -l", "List of devices attached\n");
+            let stop_err = safe_shutdown(
+                &mock,
+                &fake_bootable_probe(),
+                &store,
+                DEFAULT_INSTANCE_ID,
+                &fast_timeouts(),
+            )
+            .unwrap_err();
+            assert_eq!(stop_err.code, "PROCESS_IDENTITY_MISMATCH", "{label}: {stop_err}");
+            assert_eq!(
+                mock.recorded_calls()
+                    .iter()
+                    .filter(|c| c.contains("KILL_PID") || c.contains("emu kill"))
+                    .count(),
+                0,
+                "{label}: shutdown must have 0 side-effect calls"
+            );
+            assert!(store.lock_path(DEFAULT_INSTANCE_ID).unwrap().exists());
+
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn regression_r3_independent_launcher_game_reconnect_preserves_game_zero_monkey() {
+        let (dir, store) = temp_store("r3-launcher-game");
+        let mock = MockRunner::new();
+        let lock = setup_live_instance(&store, &mock, 222, 5620);
+        mock.set_resp("-s emulator-5620 shell getprop sys.boot_completed", "1");
+        mock.set_resp(
+            "-s emulator-5620 shell pm path android",
+            "package:/system/framework/framework-res.apk",
+        );
+        // Game whose Activity class name contains `LauncherActivity`!
+        mock.set_resp(
+            "-s emulator-5620 shell dumpsys window",
+            "mCurrentFocus=Window{123 u0 org.example.game/.LauncherActivity}",
+        );
+        mock.set_resp("-s emulator-5620 shell pm path com.android.vending", "package:/product/Phonesky.apk");
+        mock.set_resp("-s emulator-5620 shell pm list packages -e com.android.vending", "package:com.android.vending");
+        mock.set_resp("-s emulator-5620 shell pm path com.google.android.gms", "package:/product/GmsCore.apk");
+        mock.set_resp("-s emulator-5620 shell pm list packages -e com.google.android.gms", "package:com.google.android.gms");
+        mock.set_resp("-s emulator-5620 shell wm size", "Physical size: 1920x1080");
+        mock.set_resp("-s emulator-5620 shell wm density", "Physical density: 270");
+
+        let rep = bootstrap_and_open_play(
+            &mock,
+            &fake_bootable_probe(),
+            &store,
+            &InstanceProfile::default(),
+            false,
+            &fast_timeouts(),
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(rep.reconnected);
+        assert!(rep.foreground_window.contains("org.example.game/.LauncherActivity"));
+        assert_eq!(
+            mock.recorded_calls()
+                .iter()
+                .filter(|c| c.contains("monkey") || c.contains("am start"))
+                .count(),
+            0,
+            "reconnecting while org.example.game/.LauncherActivity is focused MUST NOT launch Play: {:?}",
+            mock.recorded_calls()
+        );
+
+        // Positive control: explicit open_play_store_and_verify STILL opens Play Store cleanly!
+        mock.set_resp(
+            "-s emulator-5620 shell monkey -p com.android.vending -c android.intent.category.LAUNCHER 1",
+            "Events injected: 1",
+        );
+        mock.responses.lock().unwrap().remove("-s emulator-5620 shell dumpsys window");
+        mock.set_resp(
+            "-s emulator-5620 shell dumpsys window",
+            "mCurrentFocus=Window{456 u0 com.android.vending/.AssetBrowserActivity}",
+        );
+        let focus = open_play_store_and_verify(
+            &mock,
+            Path::new("/fake/adb"),
+            &store,
+            &lock,
+            &fast_timeouts(),
+        )
+        .unwrap();
+        assert!(is_play_store_foreground(&focus));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regression_r3_independent_live_rejects_fake_play_packages_and_accepts_real_vending() {
+        let (dir, store) = temp_store("r3-fake-play-pkg");
+        let mock = MockRunner::new();
+        let _lock = setup_live_instance(&store, &mock, 222, 5620);
+        let probe = fake_bootable_probe();
+        mock.set_resp("-s emulator-5620 shell getprop sys.boot_completed", "1");
+        mock.set_resp(
+            "-s emulator-5620 shell pm path android",
+            "package:/system/framework/framework-res.apk",
+        );
+
+        for fake_focus in [
+            "mCurrentFocus=Window{123 u0 com.android.vending.fake/.Battle}",
+            "mCurrentFocus=Window{123 u0 fake.com.android.vending/.Main}",
+            "mFocusedApp=ActivityRecord{77 u0 com.android.vending.fake/.AssetBrowserActivity t5}",
+        ] {
+            assert!(!is_play_store_foreground(fake_focus), "shared predicate must reject {fake_focus}");
+            assert!(!is_play_or_signin_foreground(fake_focus), "signin predicate must reject {fake_focus}");
+            mock.responses.lock().unwrap().remove("-s emulator-5620 shell dumpsys window");
+            mock.set_resp("-s emulator-5620 shell dumpsys window", fake_focus);
+            let st = probe_live_instance_state(&mock, &probe, &store, DEFAULT_INSTANCE_ID, Duration::from_secs(1));
+            assert!(
+                matches!(st, LiveInstanceState::Operational { .. }),
+                "fake Play package '{fake_focus}' MUST NOT be PlayStoreForeground, got {st:?}"
+            );
+        }
+
+        // Positive control: real com.android.vending/.AssetBrowserActivity -> PlayStoreForeground!
+        let real_focus = "mFocusedApp=ActivityRecord{99 u0 com.android.vending/.AssetBrowserActivity t9}";
+        assert!(is_play_store_foreground(real_focus));
+        mock.responses.lock().unwrap().remove("-s emulator-5620 shell dumpsys window");
+        mock.set_resp("-s emulator-5620 shell dumpsys window", real_focus);
+        let st_real = probe_live_instance_state(&mock, &probe, &store, DEFAULT_INSTANCE_ID, Duration::from_secs(1));
+        assert!(matches!(st_real, LiveInstanceState::PlayStoreForeground { .. }), "{st_real:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regression_r3_independent_display_rejects_unparseable_override_on_apply_and_reset() {
+        let (dir, store) = temp_store("r3-unparseable-override");
+        let mock = MockRunner::new();
+        let lock = setup_live_instance(&store, &mock, 222, 5620);
+        let adb = Path::new("/fake/adb");
+
+        mock.set_resp("-s emulator-5620 shell wm size 1920x1080", "");
+        mock.set_resp("-s emulator-5620 shell settings put system accelerometer_rotation 0", "");
+        mock.set_resp("-s emulator-5620 shell settings put system user_rotation 0", "");
+        mock.set_resp("-s emulator-5620 shell settings put system accelerometer_rotation 1", "");
+        mock.set_resp("-s emulator-5620 shell wm size reset", "");
+        mock.set_resp("-s emulator-5620 shell wm density reset", "");
+        mock.set_resp("-s emulator-5620 shell settings get system accelerometer_rotation", "0");
+        mock.set_resp("-s emulator-5620 shell settings get system user_rotation", "0");
+
+        // Unparseable Override size (`Override size: ?`) alongside valid Physical size -> BOTH apply & reset MUST FAIL!
+        mock.set_resp(
+            "-s emulator-5620 shell wm size",
+            "Physical size: 1920x1080\nOverride size: ?",
+        );
+        let apply_err = apply_managed_display(&mock, adb, &store, &lock, 1920, 1080, true, Duration::from_secs(1))
+            .unwrap_err();
+        assert_eq!(apply_err.code, "DISPLAY_VERIFY_FAILED");
+
+        let reset_size_err = reset_managed_display(&mock, adb, &store, &lock, Duration::from_secs(1))
+            .unwrap_err();
+        assert_eq!(reset_size_err.code, "DISPLAY_RESET_VERIFY_FAILED");
+
+        // Valid Physical size with no Override size, but unparseable Override density (`Override density: ?`) -> reset MUST FAIL!
+        mock.responses.lock().unwrap().remove("-s emulator-5620 shell wm size");
+        mock.set_resp("-s emulator-5620 shell wm size", "Physical size: 1920x1080");
+        mock.set_resp(
+            "-s emulator-5620 shell wm density",
+            "Physical density: 270\nOverride density: ?",
+        );
+        let reset_dens_err = reset_managed_display(&mock, adb, &store, &lock, Duration::from_secs(1))
+            .unwrap_err();
+        assert_eq!(reset_dens_err.code, "DISPLAY_RESET_VERIFY_FAILED");
 
         let _ = fs::remove_dir_all(&dir);
     }

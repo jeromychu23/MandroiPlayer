@@ -220,6 +220,9 @@ pub enum ProcessQuery {
 pub enum ProcessIdentityStatus {
     AliveVerified(ProcessSnapshot),
     ConfirmedDead,
+    /// PID now belongs to a different process (`lstart` is non-empty and differs from lock's `process_lstart`).
+    PidReused(String),
+    /// Same PID & same `lstart` (or missing lock `process_lstart`), but executable/args/tokens do not match or are ambiguous.
     IdentityMismatch(String),
     QueryUnavailable(String),
 }
@@ -408,36 +411,111 @@ fn is_emulator_executable_token(tok: &str) -> bool {
         || base == "qemu-system"
 }
 
-fn matches_exact_avd_token(tokens: &[String], expected_avd: &str) -> bool {
-    let eq_flag = format!("-avd={expected_avd}");
-    let at_flag = format!("@{expected_avd}");
-    for i in 1..tokens.len() {
-        if tokens[i] == eq_flag || tokens[i] == at_flag {
-            return true;
+fn extract_all_avd_tokens(tokens: &[String]) -> Result<Vec<String>, String> {
+    let mut values = Vec::new();
+    let mut i = 1;
+    while i < tokens.len() {
+        let tok = tokens[i].as_str();
+        if tok == "-avd" || tok == "--avd" {
+            let Some(val) = tokens.get(i + 1) else {
+                return Err("命令列出現孤立的 -avd/--avd 旗標（缺少參數值）".into());
+            };
+            if val.is_empty() || val.starts_with('-') {
+                return Err(format!("命令列 -avd 參數值無效：'{val}'"));
+            }
+            values.push(val.clone());
+            i += 2;
+            continue;
         }
-        if tokens[i] == "-avd" && tokens.get(i + 1).is_some_and(|v| v == expected_avd) {
-            return true;
+        if let Some(val) = tok
+            .strip_prefix("-avd=")
+            .or_else(|| tok.strip_prefix("--avd="))
+        {
+            if val.is_empty() {
+                return Err("命令列 -avd= 參數值為空".into());
+            }
+            values.push(val.to_owned());
+            i += 1;
+            continue;
         }
+        if let Some(val) = tok.strip_prefix('@') {
+            if val.is_empty() {
+                return Err("命令列 @AVD 參數值為空".into());
+            }
+            values.push(val.to_owned());
+            i += 1;
+            continue;
+        }
+        i += 1;
     }
-    false
+    Ok(values)
 }
 
-fn matches_exact_port_token(tokens: &[String], expected_port: u16) -> bool {
-    let port_str = expected_port.to_string();
-    let eq_flag = format!("-port={port_str}");
-    for i in 1..tokens.len() {
-        if tokens[i] == eq_flag {
-            return true;
-        }
-        if tokens[i] == "-port" && tokens.get(i + 1).is_some_and(|v| v == &port_str) {
-            return true;
-        }
+fn parse_ports_pair(spec: &str) -> Result<String, String> {
+    let Some((console, adb)) = spec.split_once(',') else {
+        return Err(format!("命令列 -ports 格式錯誤：'{spec}'"));
+    };
+    if console.is_empty()
+        || adb.is_empty()
+        || console.parse::<u16>().is_err()
+        || adb.parse::<u16>().is_err()
+    {
+        return Err(format!("命令列 -ports 埠號無效：'{spec}'"));
     }
-    false
+    Ok(console.to_owned())
+}
+
+fn extract_all_console_ports(tokens: &[String]) -> Result<Vec<String>, String> {
+    let mut ports = Vec::new();
+    let mut i = 1;
+    while i < tokens.len() {
+        let tok = tokens[i].as_str();
+        if tok == "-port" || tok == "--port" {
+            let Some(val) = tokens.get(i + 1) else {
+                return Err("命令列出現孤立的 -port/--port 旗標（缺少參數值）".into());
+            };
+            if val.parse::<u16>().is_err() {
+                return Err(format!("命令列 -port 埠號無效：'{val}'"));
+            }
+            ports.push(val.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(val) = tok
+            .strip_prefix("-port=")
+            .or_else(|| tok.strip_prefix("--port="))
+        {
+            if val.parse::<u16>().is_err() {
+                return Err(format!("命令列 -port= 埠號無效：'{val}'"));
+            }
+            ports.push(val.to_owned());
+            i += 1;
+            continue;
+        }
+        if tok == "-ports" || tok == "--ports" {
+            let Some(val) = tokens.get(i + 1) else {
+                return Err("命令列出現孤立的 -ports/--ports 旗標（缺少參數值）".into());
+            };
+            ports.push(parse_ports_pair(val)?);
+            i += 2;
+            continue;
+        }
+        if let Some(val) = tok
+            .strip_prefix("-ports=")
+            .or_else(|| tok.strip_prefix("--ports="))
+        {
+            ports.push(parse_ports_pair(val)?);
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+    Ok(ports)
 }
 
 /// Verifies whether `query` matches the exact managed emulator process recorded in `lock`.
-/// Requires mandatory non-empty `process_lstart` and exact token equality for AVD name and port.
+/// Requires mandatory non-empty `process_lstart`, exact token equality for AVD name and port,
+/// and rejects any ambiguous or conflicting `-avd` / `-port` / `-ports` flags in the same command line.
 pub fn evaluate_process_identity(
     lock: &InstanceLock,
     query: ProcessQuery,
@@ -467,7 +545,7 @@ pub fn evaluate_process_identity(
         ));
     }
     if proc_info.lstart.trim() != lock.process_lstart.trim() {
-        return ProcessIdentityStatus::IdentityMismatch(format!(
+        return ProcessIdentityStatus::PidReused(format!(
             "PID {} 已被重用（啟動時間不符：預期 '{}'，實際 '{}'）",
             lock.pid, lock.process_lstart, proc_info.lstart
         ));
@@ -485,16 +563,35 @@ pub fn evaluate_process_identity(
             lock.pid, proc_info.command
         ));
     }
-    if !matches_exact_avd_token(&tokens, &lock.avd_id) {
+    let avd_tokens = match extract_all_avd_tokens(&tokens) {
+        Ok(v) => v,
+        Err(reason) => {
+            return ProcessIdentityStatus::IdentityMismatch(format!(
+                "PID {} AVD 命令列參數無效（{reason}）",
+                lock.pid
+            ));
+        }
+    };
+    if avd_tokens.is_empty() || avd_tokens.iter().any(|v| v != &lock.avd_id) {
         return ProcessIdentityStatus::IdentityMismatch(format!(
-            "PID {} 命令列參數未精確匹配受管裝置名稱 '{}'",
-            lock.pid, lock.avd_id
+            "PID {} 命令列 AVD 參數不符或存在矛盾值（預期 '{}'，實際 {:?}）",
+            lock.pid, lock.avd_id, avd_tokens
         ));
     }
-    if !matches_exact_port_token(&tokens, lock.console_port) {
+    let port_tokens = match extract_all_console_ports(&tokens) {
+        Ok(v) => v,
+        Err(reason) => {
+            return ProcessIdentityStatus::IdentityMismatch(format!(
+                "PID {} 連接埠命令列參數無效（{reason}）",
+                lock.pid
+            ));
+        }
+    };
+    let expected_port = lock.console_port.to_string();
+    if port_tokens.is_empty() || port_tokens.iter().any(|p| p != &expected_port) {
         return ProcessIdentityStatus::IdentityMismatch(format!(
-            "PID {} 命令列參數未精確匹配受管埠 {}",
-            lock.pid, lock.console_port
+            "PID {} 命令列連接埠參數不符或存在矛盾值（預期 {}，實際 {:?}）",
+            lock.pid, lock.console_port, port_tokens
         ));
     }
     ProcessIdentityStatus::AliveVerified(proc_info)
@@ -997,7 +1094,8 @@ impl IsolatedStore {
             Ok(Some(lock)) => match evaluate_process_identity(&lock, inspect_process(lock.pid)) {
                 ProcessIdentityStatus::AliveVerified(_) => LockInspection::ActiveManaged(lock),
                 ProcessIdentityStatus::ConfirmedDead => LockInspection::StaleDead { lock },
-                ProcessIdentityStatus::IdentityMismatch(reason) => {
+                ProcessIdentityStatus::PidReused(reason)
+                | ProcessIdentityStatus::IdentityMismatch(reason) => {
                     LockInspection::IdentityConflict { lock, reason }
                 }
                 ProcessIdentityStatus::QueryUnavailable(reason) => {
@@ -1449,6 +1547,49 @@ mod tests {
             }),
         );
         assert!(matches!(exact, ProcessIdentityStatus::AliveVerified(_)), "{exact:?}");
+
+        // Ambiguous / contradictory tokens in same command line MUST be rejected!
+        for bad_cmd in [
+            "/sdk/qemu-system-aarch64 -avd mandroiplayer-isolated-avd-1 -avd other -port 5620",
+            "/sdk/qemu-system-aarch64 @mandroiplayer-isolated-avd-1 --avd=other -port 5620",
+            "/sdk/qemu-system-aarch64 -avd mandroiplayer-isolated-avd-1 -port 5620 -port 5630",
+            "/sdk/qemu-system-aarch64 -avd mandroiplayer-isolated-avd-1 -port 5620 -ports 5630,5631",
+            "/sdk/qemu-system-aarch64 -avd mandroiplayer-isolated-avd-1 -avd other -port 5620 -port 5630",
+        ] {
+            let res = evaluate_process_identity(
+                &lock,
+                ProcessQuery::Found(ProcessSnapshot {
+                    pid: 777,
+                    lstart: "Mon Dec 22 10:00:00 2026".into(),
+                    command: bad_cmd.into(),
+                }),
+            );
+            assert!(
+                matches!(res, ProcessIdentityStatus::IdentityMismatch(_)),
+                "expected IdentityMismatch for '{bad_cmd}', got {res:?}"
+            );
+        }
+
+        // Distinct PidReused (different lstart) vs IdentityMismatch (same lstart, truncated args)
+        let reused = evaluate_process_identity(
+            &lock,
+            ProcessQuery::Found(ProcessSnapshot {
+                pid: 777,
+                lstart: "Tue Dec 23 04:00:00 2026".into(),
+                command: "/sdk/qemu-system-aarch64 -avd mandroiplayer-isolated-avd-1 -port 5620".into(),
+            }),
+        );
+        assert!(matches!(reused, ProcessIdentityStatus::PidReused(_)), "{reused:?}");
+
+        let truncated = evaluate_process_identity(
+            &lock,
+            ProcessQuery::Found(ProcessSnapshot {
+                pid: 777,
+                lstart: "Mon Dec 22 10:00:00 2026".into(),
+                command: "/sdk/qemu-system-aarch64 -avd truncated".into(),
+            }),
+        );
+        assert!(matches!(truncated, ProcessIdentityStatus::IdentityMismatch(_)), "{truncated:?}");
 
         let _ = fs::remove_dir_all(&root);
     }
