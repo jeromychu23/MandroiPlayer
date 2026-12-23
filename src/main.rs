@@ -12,6 +12,7 @@ mod instance;
 mod lifecycle;
 mod runtime;
 mod setup;
+mod storage;
 
 use eframe::egui::*;
 use instance::{
@@ -27,6 +28,11 @@ use runtime::{DiagnosticSeverity, RuntimeMode, RuntimeOrigin, RuntimeProbe};
 use setup::{
     run_first_run_setup, CurlDownloader, SetupProgressEvent, SetupResult, SetupSources,
     OFFICIAL_TERMS_URL, REQUIRED_LICENSE_DISCLOSURES,
+};
+use storage::{
+    avd_sparse_disk_usage_bytes, expand_managed_storage, format_bytes_gib, host_disk_free_bytes,
+    StorageResizeTools, SystemResizeTools, DEFAULT_DISK_DATA_GIB,
+    SIDE_BY_SIDE_NON_INHERITANCE_NOTICE, STORAGE_PRESETS_GIB,
 };
 use std::path::PathBuf;
 use std::process::Command;
@@ -148,6 +154,11 @@ struct MandroiPlayerApp {
     setup_running: bool,
     setup_cancel: Arc<AtomicBool>,
     setup_progress: Arc<Mutex<Option<SetupProgressEvent>>>,
+    // Managed instance selector & storage expansion / side-by-side 64 GiB creation
+    managed_instances: Vec<String>,
+    storage_target_gib: u32,
+    host_free_bytes: Option<u64>,
+    avd_sparse_bytes: u64,
     progress: Arc<Mutex<LiveProgress>>,
     job: Option<thread::JoinHandle<JobOutcome>>,
     shot: Option<String>,
@@ -166,6 +177,22 @@ impl MandroiPlayerApp {
                 .unwrap_or_default(),
             Err(_) => InstanceProfile::default(),
         };
+
+        let managed_instances = match &store {
+            Ok(s) => s.list_managed_instances(),
+            Err(_) => vec![instance::DEFAULT_INSTANCE_ID.into()],
+        };
+        let host_free_bytes = store
+            .as_ref()
+            .ok()
+            .and_then(|s| host_disk_free_bytes(&s.data_root).ok());
+        let avd_sparse_bytes = store
+            .as_ref()
+            .ok()
+            .and_then(|s| s.avd_dir(&profile.id).ok())
+            .map(|d| avd_sparse_disk_usage_bytes(&d))
+            .unwrap_or(0);
+        let storage_target_gib = profile.disk_data_gib.max(DEFAULT_DISK_DATA_GIB);
 
         let custom_width = profile.width;
         let custom_height = profile.height;
@@ -188,6 +215,10 @@ impl MandroiPlayerApp {
             setup_running: false,
             setup_cancel: Arc::new(AtomicBool::new(false)),
             setup_progress: Arc::new(Mutex::new(None)),
+            managed_instances,
+            storage_target_gib,
+            host_free_bytes,
+            avd_sparse_bytes,
             progress: Arc::new(Mutex::new(LiveProgress {
                 stage: BootStage::Stopped,
                 detail: String::new(),
@@ -603,6 +634,112 @@ impl MandroiPlayerApp {
         }
     }
 
+    fn refresh_storage_snapshots(&mut self) {
+        if let Ok(store) = &self.store {
+            self.managed_instances = store.list_managed_instances();
+            self.host_free_bytes = host_disk_free_bytes(&store.data_root).ok();
+            self.avd_sparse_bytes = store
+                .avd_dir(&self.profile.id)
+                .map(|d| avd_sparse_disk_usage_bytes(&d))
+                .unwrap_or(0);
+        }
+    }
+
+    fn select_managed_instance(&mut self, avd_id: &str) {
+        if self.job.is_some() {
+            return;
+        }
+        let Ok(store) = self.store.clone() else {
+            return;
+        };
+        match store.load_profile_for(avd_id) {
+            Ok(p) => {
+                self.custom_width = p.width;
+                self.custom_height = p.height;
+                self.storage_target_gib = p.disk_data_gib.max(DEFAULT_DISK_DATA_GIB);
+                self.profile = p;
+                self.active_lock = None;
+                self.active_report = None;
+                self.error_msg = None;
+                self.status_msg = format!("已切換檢視受管裝置：{avd_id}（原機資料完整保留）。");
+                self.refresh_storage_snapshots();
+                self.sync_live_state_async();
+            }
+            Err(e) => self.error_msg = Some(e),
+        }
+    }
+
+    fn create_side_by_side_64g_instance(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let Ok(store) = self.store.clone() else {
+            self.error_msg = self.store.clone().err();
+            return;
+        };
+        let target_gib = self.storage_target_gib.max(DEFAULT_DISK_DATA_GIB);
+        let new_id = store.next_side_by_side_instance_id(target_gib);
+        let display_name = format!("MandroiPlayer Android ({target_gib} GiB)");
+        match store.create_side_by_side_instance(&new_id, &display_name, target_gib) {
+            Ok(p) => {
+                self.refresh_storage_snapshots();
+                self.custom_width = p.width;
+                self.custom_height = p.height;
+                self.storage_target_gib = p.disk_data_gib.max(DEFAULT_DISK_DATA_GIB);
+                self.profile = p;
+                self.active_lock = None;
+                self.active_report = None;
+                self.error_msg = None;
+                self.status_msg = format!(
+                    "已並存建立全新 {} GiB 受管隔離裝置 {}（不繼承原機 App／Google 登入／存檔；原機完整保留，隨時可於上方選單切回）。",
+                    target_gib, new_id
+                );
+                self.sync_live_state_async();
+            }
+            Err(e) => self.error_msg = Some(e),
+        }
+    }
+
+    fn start_expand_storage(&mut self) {
+        if self.is_vm_running() {
+            self.error_msg = Some("受管模擬器執行中禁止擴容儲存空間，請先安全關機。".into());
+            return;
+        }
+        let Ok(store) = self.store.clone() else {
+            self.error_msg = self.store.clone().err();
+            return;
+        };
+        let probe = self.probe.clone();
+        let avd_id = self.profile.id.clone();
+        let target_gib = self.storage_target_gib;
+        self.error_msg = None;
+        self.status_msg = format!("正在檢查並離線擴容受管裝置 {avd_id} 至 {target_gib} GiB…");
+        self.job = Some(thread::spawn(move || {
+            let tools = match SystemResizeTools::from_probe(&probe) {
+                Ok(t) => t,
+                Err(err) => {
+                    return JobOutcome::Failed {
+                        message: err.to_string(),
+                        vm_still_running: false,
+                    };
+                }
+            };
+            match expand_managed_storage(
+                &store,
+                &avd_id,
+                target_gib,
+                &tools,
+                instance::inspect_system_process,
+            ) {
+                Ok(res) => JobOutcome::ActionMessage(res.summary),
+                Err(err) => JobOutcome::Failed {
+                    message: err.to_string(),
+                    vm_still_running: false,
+                },
+            }
+        }));
+    }
+
     fn start_first_run_setup(&mut self) {
         if !self.setup_terms_accepted {
             self.error_msg = Some(
@@ -743,6 +880,12 @@ impl eframe::App for MandroiPlayerApp {
                 JobOutcome::ActionMessage(msg) => {
                     self.status_msg = msg;
                     self.error_msg = None;
+                    if let Ok(store) = &self.store {
+                        if let Ok(p) = store.load_profile_for(&self.profile.id) {
+                            self.profile = p;
+                        }
+                    }
+                    self.refresh_storage_snapshots();
                 }
                 JobOutcome::Stopped(msg) => {
                     self.stage = BootStage::Stopped;
@@ -843,12 +986,13 @@ impl eframe::App for MandroiPlayerApp {
                                         .unwrap_or("未偵測 Play 映像");
                                     ui.label(
                                         RichText::new(format!(
-                                            "{} vCPU · {} MiB · {} × {} · {} DPI · Google Play ({})",
+                                            "{} vCPU · {} MiB · {} × {} · {} DPI · 上限 {} GiB (sparse) · Google Play ({})",
                                             self.profile.vcpu,
                                             self.profile.ram_mib,
                                             self.profile.width,
                                             self.profile.height,
                                             self.profile.dpi,
+                                            self.profile.disk_data_gib,
                                             api_label
                                         ))
                                         .color(SUBTLE),
@@ -929,7 +1073,32 @@ impl eframe::App for MandroiPlayerApp {
                                         .size(12.)
                                         .color(SUBTLE),
                                 );
+                                if let Some(g) = &report.storage.guest_data {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Android 來賓 /data：總計 {:.2} GiB · 可用 {:.2} GiB（已用 {:.2} GiB，{}）",
+                                            g.total_gib(),
+                                            g.available_gib(),
+                                            g.used_gib(),
+                                            g.filesystem
+                                        ))
+                                        .size(12.)
+                                        .color(MINT),
+                                    );
+                                }
                             }
+                            let host_free_str = self
+                                .host_free_bytes
+                                .map(format_bytes_gib)
+                                .unwrap_or_else(|| "未知".into());
+                            ui.label(
+                                RichText::new(format!(
+                                    "macOS 宿主磁碟剩餘：{host_free_str} · 本受管裝置宿主實際占用（sparse）：{}",
+                                    format_bytes_gib(self.avd_sparse_bytes)
+                                ))
+                                .size(12.)
+                                .color(SUBTLE),
+                            );
                         });
 
                     if let Some(err) = &self.error_msg {
@@ -1061,6 +1230,59 @@ impl eframe::App for MandroiPlayerApp {
                                             {
                                                 self.apply_preset(preset);
                                             }
+                                        }
+                                    });
+                                });
+
+                                ui.separator();
+                                ui.label(
+                                    RichText::new("受管隔離裝置切換與 64 GiB 儲存空間管理（按需增長 sparse，絕不縮小／絕不自動替換舊機）")
+                                        .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(SIDE_BY_SIDE_NON_INHERITANCE_NOTICE)
+                                        .size(12.)
+                                        .color(WARN_AMBER),
+                                );
+                                ui.add_enabled_ui(!busy, |ui| {
+                                    let current_id = self.profile.id.clone();
+                                    let instances = self.managed_instances.clone();
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("目前選取受管裝置：");
+                                        for id in instances {
+                                            let selected = id == current_id;
+                                            if ui.selectable_label(selected, &id).clicked()
+                                                && !selected
+                                            {
+                                                self.select_managed_instance(&id);
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.add_enabled_ui(!busy && !is_running, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("目標容量上限（GiB）：");
+                                        for gib in STORAGE_PRESETS_GIB {
+                                            let selected = self.storage_target_gib == gib;
+                                            if ui
+                                                .selectable_label(selected, format!("{gib} GiB"))
+                                                .clicked()
+                                            {
+                                                self.storage_target_gib =
+                                                    gib.max(self.profile.disk_data_gib);
+                                            }
+                                        }
+                                        if ui
+                                            .button("並存另建 64 GiB+ 新受管裝置（保留原機不動）")
+                                            .clicked()
+                                        {
+                                            self.create_side_by_side_64g_instance();
+                                        }
+                                        if ui
+                                            .button("離線無損擴容（僅明文 ext4／未首開）")
+                                            .clicked()
+                                        {
+                                            self.start_expand_storage();
                                         }
                                     });
                                 });
@@ -1231,6 +1453,138 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
         return Some(if probe.is_bootable() { 0 } else { 2 });
     }
 
+    if has_flag(args, "--list-instances") {
+        let store = match IsolatedStore::resolve(data_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("FAIL: {e}");
+                return Some(1);
+            }
+        };
+        for id in store.list_managed_instances() {
+            let gib = store
+                .load_profile_for(&id)
+                .map(|p| p.disk_data_gib)
+                .unwrap_or(0);
+            let sparse = store
+                .avd_dir(&id)
+                .map(|d| avd_sparse_disk_usage_bytes(&d))
+                .unwrap_or(0);
+            println!("instance={id} configured_disk_gib={gib} host_sparse_bytes={sparse}");
+        }
+        return Some(0);
+    }
+
+    if let Some(new_id) = parse_flag_value(args, "--create-instance") {
+        let store = match IsolatedStore::resolve(data_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("CREATE_INSTANCE_FAIL: {e}");
+                return Some(1);
+            }
+        };
+        let disk_gib = parse_flag_value(args, "--disk-gib")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(DEFAULT_DISK_DATA_GIB);
+        let display_name = parse_flag_value(args, "--display-name").unwrap_or_default();
+        match store.create_side_by_side_instance(&new_id, &display_name, disk_gib) {
+            Ok(p) => {
+                println!("CREATE_INSTANCE_OK=true");
+                println!("avd_id={}", p.id);
+                println!("configured_disk_gib={}", p.disk_data_gib);
+                println!("notice={SIDE_BY_SIDE_NON_INHERITANCE_NOTICE}");
+                return Some(0);
+            }
+            Err(e) => {
+                eprintln!("CREATE_INSTANCE_FAIL: {e}");
+                return Some(1);
+            }
+        }
+    }
+
+    if has_flag(args, "--storage-info") {
+        let probe = RuntimeProbe::detect_with_data_dir(data_dir.as_deref());
+        let store = match IsolatedStore::resolve(data_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("STORAGE_INFO_FAIL: {e}");
+                return Some(1);
+            }
+        };
+        let profile = match store.load_profile_for(&avd_id) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("STORAGE_INFO_FAIL: {e}");
+                return Some(1);
+            }
+        };
+        let avd_dir = match store.avd_dir(&avd_id) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("STORAGE_INFO_FAIL: {e}");
+                return Some(1);
+            }
+        };
+        let host_free = host_disk_free_bytes(&store.data_root).unwrap_or(0);
+        let sparse = avd_sparse_disk_usage_bytes(&avd_dir);
+        println!("avd_id={avd_id}");
+        println!("configured_disk_gib={}", profile.disk_data_gib);
+        println!("host_free_bytes={host_free}");
+        println!("avd_host_sparse_bytes={sparse}");
+        if let Ok(tools) = SystemResizeTools::from_probe(&probe) {
+            if let Ok(state) = tools.inspect_userdata(&avd_dir) {
+                println!("userdata_state={state:?}");
+            }
+        }
+        return Some(0);
+    }
+
+    if let Some(target_str) = parse_flag_value(args, "--expand-storage") {
+        let target_gib = match target_str.parse::<u32>() {
+            Ok(v) => v,
+            Err(_) => {
+                eprintln!("EXPAND_STORAGE_FAIL: 無效的 --expand-storage 容量值：{target_str}");
+                return Some(1);
+            }
+        };
+        let probe = RuntimeProbe::detect_with_data_dir(data_dir.as_deref());
+        let store = match IsolatedStore::resolve(data_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("EXPAND_STORAGE_FAIL: {e}");
+                return Some(1);
+            }
+        };
+        let tools = match SystemResizeTools::from_probe(&probe) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("EXPAND_STORAGE_FAIL: {e}");
+                return Some(1);
+            }
+        };
+        match expand_managed_storage(
+            &store,
+            &avd_id,
+            target_gib,
+            &tools,
+            instance::inspect_system_process,
+        ) {
+            Ok(res) => {
+                println!("EXPAND_STORAGE_OK=true");
+                println!("avd_id={}", res.avd_id);
+                println!("previous_gib={}", res.previous_gib);
+                println!("target_gib={}", res.target_gib);
+                println!("mode={}", res.mode);
+                println!("summary={}", res.summary);
+                return Some(0);
+            }
+            Err(e) => {
+                eprintln!("EXPAND_STORAGE_FAIL: {e}");
+                return Some(1);
+            }
+        }
+    }
+
     if has_flag(args, "--recover") {
         let probe = RuntimeProbe::detect_with_data_dir(data_dir.as_deref());
         let store = match IsolatedStore::resolve(data_dir) {
@@ -1293,13 +1647,28 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
             }
         };
         // Load saved profile so CLI without display flags NEVER overwrites saved display settings or pinned image!
-        let profile = match store.load_profile_for(&avd_id) {
+        let mut profile = match store.load_profile_for(&avd_id) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("BOOTSTRAP_FAIL: {e}");
                 return Some(1);
             }
         };
+        if let Some(req_gib) = parse_flag_value(args, "--disk-gib").and_then(|s| s.parse::<u32>().ok()) {
+            let avd_exists = store
+                .avd_dir(&avd_id)
+                .map(|d| d.join("config.ini").is_file())
+                .unwrap_or(false);
+            if !avd_exists {
+                profile.disk_data_gib = req_gib;
+            } else if req_gib < profile.disk_data_gib {
+                eprintln!(
+                    "BOOTSTRAP_FAIL: SHRINK_REFUSED: 拒絕透過 --disk-gib 縮小既有受管裝置（現為 {} GiB，指定 {} GiB）。",
+                    profile.disk_data_gib, req_gib
+                );
+                return Some(1);
+            }
+        }
         let headless = has_flag(args, "--headless");
         let shutdown_after = has_flag(args, "--shutdown-after");
 
@@ -1355,6 +1724,17 @@ fn run_cli_mode(args: &[String]) -> Option<i32> {
                 println!("play_services_path={}", report.play.play_services_path);
                 println!("play_services_enabled={}", report.play.play_services_enabled);
                 println!("foreground_window={}", report.foreground_window);
+                println!("configured_disk_gib={}", report.storage.configured_disk_gib);
+                if let Some(g) = &report.storage.guest_data {
+                    println!("guest_data_filesystem={}", g.filesystem);
+                    println!("guest_data_total_kib={}", g.total_kib);
+                    println!("guest_data_used_kib={}", g.used_kib);
+                    println!("guest_data_avail_kib={}", g.available_kib);
+                }
+                if let Some(hf) = report.storage.host_free_bytes {
+                    println!("host_free_bytes={hf}");
+                }
+                println!("avd_host_sparse_bytes={}", report.storage.avd_host_sparse_bytes);
 
                 if shutdown_after {
                     match safe_shutdown(&runner, &probe, &store, &report.avd_id, &timeouts) {

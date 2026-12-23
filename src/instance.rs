@@ -92,7 +92,7 @@ impl Default for InstanceProfile {
             width: 1920,
             height: 1080,
             dpi: 270,
-            disk_data_gib: 10,
+            disk_data_gib: crate::storage::DEFAULT_DISK_DATA_GIB,
             pinned_sysdir: None,
             pinned_api_dir: None,
         }
@@ -119,6 +119,16 @@ impl InstanceProfile {
         }
         if !(120..=640).contains(&self.dpi) {
             return Err(format!("DPI 必須介於 120 到 640（目前：{}）", self.dpi));
+        }
+        if !(crate::storage::MIN_DISK_DATA_GIB..=crate::storage::MAX_DISK_DATA_GIB)
+            .contains(&self.disk_data_gib)
+        {
+            return Err(format!(
+                "資料分區容量必須介於 {} 到 {} GiB（目前：{} GiB）",
+                crate::storage::MIN_DISK_DATA_GIB,
+                crate::storage::MAX_DISK_DATA_GIB,
+                self.disk_data_gib
+            ));
         }
         Ok(())
     }
@@ -915,7 +925,116 @@ impl IsolatedStore {
         let path = self.profile_path(&profile.id)?;
         self.ensure_safe_instance_dir(&profile.id)?;
         self.ensure_safe_managed_path(&path)?;
+        // Monotonic non-shrinking guard: NEVER shrink an existing saved profile or config.ini disk size!
+        if path.is_file() {
+            let existing = InstanceProfile::load_or_default(&path);
+            if profile.disk_data_gib < existing.disk_data_gib {
+                return Err(format!(
+                    "SHRINK_REFUSED: 拒絕縮小既有受管裝置 '{}' 的儲存上限（原 {} GiB，不可降為 {} GiB）。",
+                    profile.id, existing.disk_data_gib, profile.disk_data_gib
+                ));
+            }
+        }
+        if let Ok(avd_dir) = self.avd_dir(&profile.id) {
+            let cfg_path = avd_dir.join("config.ini");
+            if let Some(cfg_gib) = parse_config_disk_data_gib(&cfg_path) {
+                if profile.disk_data_gib < cfg_gib {
+                    return Err(format!(
+                        "SHRINK_REFUSED: 拒絕縮小既有 AVD config.ini 的儲存上限（原 {} GiB，不可降為 {} GiB）。",
+                        cfg_gib, profile.disk_data_gib
+                    ));
+                }
+            }
+        }
         atomic_write(&path, &profile.serialize())
+    }
+
+    /// Lists all valid managed isolated instance IDs present under `instances/` or `avd/`.
+    /// Preserves all existing instances so users can explicitly switch back and forth.
+    pub fn list_managed_instances(&self) -> Vec<String> {
+        let mut ids = std::collections::BTreeSet::new();
+        for dir in [self.data_root.join("instances"), self.avd_home.clone()] {
+            if let Ok(rd) = fs::read_dir(&dir) {
+                for entry in rd.flatten() {
+                    let raw = entry.file_name().to_string_lossy().into_owned();
+                    let candidate = raw
+                        .strip_suffix(".avd")
+                        .or_else(|| raw.strip_suffix(".ini"))
+                        .unwrap_or(&raw)
+                        .to_owned();
+                    if validate_isolated_avd_id(&candidate).is_ok() {
+                        ids.insert(candidate);
+                    }
+                }
+            }
+        }
+        if ids.is_empty() {
+            ids.insert(DEFAULT_INSTANCE_ID.to_owned());
+        }
+        ids.into_iter().collect()
+    }
+
+    /// Creates a brand-new side-by-side managed isolated instance profile with `disk_data_gib`
+    /// WITHOUT replacing, modifying, or deleting any existing managed instance.
+    pub fn create_side_by_side_instance(
+        &self,
+        new_avd_id: &str,
+        display_name: &str,
+        disk_data_gib: u32,
+    ) -> Result<InstanceProfile, String> {
+        validate_isolated_avd_id(new_avd_id)?;
+        if disk_data_gib < crate::storage::DEFAULT_DISK_DATA_GIB {
+            return Err(format!(
+                "並存新建裝置的儲存容量至少需為 {} GiB（指定：{} GiB）。",
+                crate::storage::DEFAULT_DISK_DATA_GIB,
+                disk_data_gib
+            ));
+        }
+        let inst_dir = self.instance_dir(new_avd_id)?;
+        let profile_path = self.profile_path(new_avd_id)?;
+        let avd_dir = self.avd_dir(new_avd_id)?;
+        let avd_ini = self.avd_ini_path(new_avd_id)?;
+        for p in [&inst_dir, &profile_path, &avd_dir, &avd_ini] {
+            self.ensure_safe_managed_path(p)?;
+        }
+        if profile_path.exists() || avd_dir.exists() || avd_ini.exists() {
+            return Err(format!(
+                "INSTANCE_ALREADY_EXISTS: 受管裝置 '{}' 已存在；嚴禁自動覆蓋或替換既有裝置，請指定新的裝置識別碼。",
+                new_avd_id
+            ));
+        }
+        let mut profile = InstanceProfile::default();
+        profile.id = new_avd_id.to_owned();
+        if !display_name.trim().is_empty() {
+            profile.display_name = display_name.trim().to_owned();
+        } else {
+            profile.display_name = format!("MandroiPlayer Android ({disk_data_gib} GiB)");
+        }
+        profile.disk_data_gib = disk_data_gib;
+        profile.validate()?;
+        self.save_profile(&profile)?;
+        Ok(profile)
+    }
+
+    /// Generates a unique side-by-side instance ID that never collides with existing instances.
+    pub fn next_side_by_side_instance_id(&self, disk_data_gib: u32) -> String {
+        let base = format!("{ISOLATED_AVD_PREFIX}{disk_data_gib}g");
+        let existing: std::collections::BTreeSet<String> =
+            self.list_managed_instances().into_iter().collect();
+        if !existing.contains(&base) {
+            return base;
+        }
+        for idx in 2..=999 {
+            let candidate = format!("{base}-{idx}");
+            if !existing.contains(&candidate) {
+                return candidate;
+            }
+        }
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        format!("{base}-{secs}")
     }
 
     pub fn load_profile_for(&self, avd_id: &str) -> Result<InstanceProfile, String> {
@@ -1336,7 +1455,34 @@ pub fn inspect_system_process(pid: u32) -> ProcessQuery {
     })
 }
 
-fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
+pub fn parse_config_disk_data_gib(config_ini_path: &Path) -> Option<u32> {
+    let text = fs::read_to_string(config_ini_path).ok()?;
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        if k.trim() != "disk.dataPartition.size" {
+            continue;
+        }
+        let val = v.trim();
+        if let Some(num) = val.strip_suffix('G').or_else(|| val.strip_suffix('g')) {
+            if let Ok(g) = num.trim().parse::<u32>() {
+                return Some(g);
+            }
+        }
+        if let Some(num) = val.strip_suffix('M').or_else(|| val.strip_suffix('m')) {
+            if let Ok(m) = num.trim().parse::<u64>() {
+                return Some(m.div_ceil(1024) as u32);
+            }
+        }
+        if let Ok(bytes) = val.parse::<u64>() {
+            return Some(bytes.div_ceil(1024 * 1024 * 1024) as u32);
+        }
+    }
+    None
+}
+
+pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     fs::write(&tmp, content).map_err(|e| format!("寫入暫存檔失敗（{}）：{e}", tmp.display()))?;
     fs::rename(&tmp, path).map_err(|e| {

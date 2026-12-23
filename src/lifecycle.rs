@@ -13,6 +13,9 @@ use crate::instance::{
     OperationMutexGuard, ProcessIdentityStatus, ProcessQuery, ProvisionOutcome,
 };
 use crate::runtime::{RuntimeOrigin, RuntimeProbe};
+use crate::storage::{
+    avd_sparse_disk_usage_bytes, host_disk_free_bytes, parse_guest_df_k_output, StorageReport,
+};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
@@ -112,6 +115,7 @@ pub struct ReadyReport {
     pub wm_density: String,
     pub play: PlayAvailability,
     pub foreground_window: String,
+    pub storage: StorageReport,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1623,6 +1627,25 @@ where
         .map(|r| r.stdout.replace('\n', " / "))
         .unwrap_or_default();
 
+    let guest_data = runner
+        .run(
+            adb,
+            &adb_args(&lock.serial, &["shell", "df", "-k", "/data"]),
+            timeouts.command_timeout,
+        )
+        .ok()
+        .and_then(|r| if r.success { parse_guest_df_k_output(&r.stdout) } else { None });
+    let avd_host_sparse_bytes = store
+        .avd_dir(&lock.avd_id)
+        .map(|d| avd_sparse_disk_usage_bytes(&d))
+        .unwrap_or(0);
+    let storage = StorageReport {
+        guest_data,
+        host_free_bytes: host_disk_free_bytes(&store.data_root).ok(),
+        avd_host_sparse_bytes,
+        configured_disk_gib: profile.disk_data_gib,
+    };
+
     // Stage 5: On fresh boot, open Play Store.
     // On reconnect: if user has ANY non-HOME foreground app (including games whose Activity is named `.LauncherActivity`),
     // preserve it without sending `monkey`! Only open Play Store if currently on system HOME launcher.
@@ -1667,6 +1690,7 @@ where
         wm_density,
         play,
         foreground_window,
+        storage,
     })
 }
 
