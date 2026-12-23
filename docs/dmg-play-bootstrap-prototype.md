@@ -7,8 +7,8 @@
 ## 1. 本原型已實作與可本機驗證範圍
 
 1. **原生 `MandroiPlayer.app` 與單一 `MandroiPlayer.dmg` 建置管線（`scripts/build_dmg.sh`）**：
-   - 從原始碼離線編譯原生 macOS `arm64` 執行檔，打包 `Info.plist`（含版本號、來源 Git commit SHA、工作樹 clean/dirty 狀態與建置通道）、應用程式圖示與 `Applications` 捷徑為單一 `dist/MandroiPlayer.dmg`。其中 `MandroiPlayer.app` 僅作 Ad-hoc 簽章（無 Apple Developer ID 憑證），`MandroiPlayer.dmg` 維持未簽章（unsigned），整體未經 Apple 公證（not notarized）亦未 staple ticket。
-   - 於本機 `dist/build-manifest.json` 寫入版本追溯與簽章公證實況（`app_version`、`source_commit`、`git_dirty`、`dmg_size_bytes`、`dmg_sha256`、`executable_sha256`、`signing_and_notarization`、依賴清單與本機／公開版差別），全數產物維持於 `.gitignore` 排除的 `dist/` 內，不提交至公開 repo。
+   - 從原始碼離線編譯原生 macOS `arm64` 執行檔，於 `codesign` 之前打包自有 MIT `LICENSE`、完整第三方開源聲明與授權原文目錄（`Contents/Resources/third_party/`，含 `inventory.json`、`THIRD_PARTY_NOTICES.md`、116 個一般依賴去重授權原文、7 項內嵌資源與 Rust 標準函式庫／工具鏈聲明）、`Info.plist`（含版本號、來源 Git commit SHA、工作樹 clean/dirty 狀態與建置通道）、應用程式圖示與 `Applications` 捷徑為單一 `dist/MandroiPlayer.dmg`。其中 `MandroiPlayer.app` 僅作 Ad-hoc 簽章（無 Apple Developer ID 憑證），`MandroiPlayer.dmg` 維持未簽章（unsigned），整體未經 Apple 公證（not notarized）亦未 staple ticket。
+   - 於本機 `dist/build-manifest.json` 寫入版本追溯、簽章公證實況與第三方開源檔雜湊表（`app_version`、`source_commit`、`git_dirty`、`dmg_size_bytes`、`dmg_sha256`、`executable_sha256`、`signing_and_notarization`、`third_party`、依賴清單與本機／公開版差別），全數產物維持於 `.gitignore` 排除的 `dist/` 內，不提交至公開 repo。
 2. **Finder 極簡環境冷啟動（`src/runtime.rs`）**：
    - 不依賴互動式 shell `PATH`（例如 zsh / Homebrew profile）。
    - 依序探測：(a) `MandroiPlayer.app/Contents/Resources/runtime`（預留給未來合法內建 runtime）、(b) `MANDROIPLAYER_SDK_ROOT` / `ANDROID_HOME` / `ANDROID_SDK_ROOT`、(c) 標準 `$HOME/Library/Android/sdk` 與 `$HOME/Android/Sdk`。
@@ -50,9 +50,10 @@
 
 ## 4. 明確邊界結論（本機開發原型 vs. 公開發布）
 
-- **自有原始碼授權範圍**：MandroiPlayer 自有原始碼採 **MIT License**（詳見 [LICENSE](../LICENSE) 與 `MandroiPlayer.app/Contents/Resources/LICENSE`）。**MIT 僅適用於 MandroiPlayer 自有原始碼，不適用於亦不暗示涵蓋任何第三方 Rust crates、Android SDK / Emulator / ADB、Android 系統映像或 Google Play / GMS**；所有第三方元件皆各自受其原條款拘束並保留必要聲明。
+- **自有原始碼授權與啟動器第三方開源聲明範圍**：MandroiPlayer 自有原始碼採 **MIT License**（詳見 [LICENSE](../LICENSE) 與 `MandroiPlayer.app/Contents/Resources/LICENSE`）；啟動器本身所連結之 116 個鎖定一般依賴套件、7 項內嵌資源（4 個字型、`eframe` 預設圖示與 2 個 `egui_glow` 着色器）及 Rust 標準函式庫／工具鏈聲明均收錄於 [third_party/THIRD_PARTY_NOTICES.md](../third_party/THIRD_PARTY_NOTICES.md) 與 [third_party/inventory.json](../third_party/inventory.json)，並隨附打包進 `MandroiPlayer.app/Contents/Resources/third_party/`。**MIT 僅適用於 MandroiPlayer 自有原始碼，上述第三方開源聲明亦僅涵蓋啟動器自身開源依賴，絕不適用於亦不涵蓋外部 Android SDK / Emulator / ADB、Android 系統映像或 Google Play / GMS**。
 - **已驗證（本機開發原型）**：單一 DMG 封裝與掛載、Finder 極簡 `PATH` 冷啟動探測、隔離裝置首次建立與重開、安全目標辨識與多裝置隔離、真實開機／HOME／Google Play 商店與服務就緒檢查、開啟 Play 商店前景驗證、安全關機與異常殘留復原。
 - **未通過／阻塞（非 P0 放行，不可現在發布 GitHub Release）**：
   1. 全新乾淨 Mac 零依賴（免預裝 SDK）直接啟動含 Google Play 之合法 runtime 仍受限於 Google Play / GMS 與系統映像授權，**尚未解決**。
   2. 公開發佈所需的 Apple Developer ID 正式程式碼簽章與 Notarization 尚未執行（目前 `MandroiPlayer.app` 僅 Ad-hoc 簽章、`MandroiPlayer.dmg` 未簽章、整體未公證亦未 staple ticket）。
-  3. 乾淨實體 Mac 離線安裝與完整商店登入安裝遊戲流程仍待上述授權條件解決後方可進入。
+  3. 上游第三方開源授權原文缺口尚未於鎖定依賴版本解決（`dispatch 0.2.0` 於 `.crate` 與上游 GitHub 均無任何 `LICENSE` 檔；部分較新 `madsmtm/objc2` 鎖定 commit 僅附 `LICENSE.md` 摘要而非獨立完整條文），須於公開發布前處置（例如替換／升級具完整上游授權原文之依賴版本或確認法務處置）。
+  4. 乾淨實體 Mac 離線安裝與完整商店登入安裝遊戲流程仍待上述授權條件解決後方可進入。

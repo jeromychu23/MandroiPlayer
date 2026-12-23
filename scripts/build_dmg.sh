@@ -25,6 +25,10 @@ else
   GIT_DIRTY="clean"
 fi
 
+# Verify third-party OSS notices match Cargo.lock offline before bundling
+echo "==> Verifying third-party open-source notices (offline)"
+python3 "$ROOT_DIR/scripts/generate_third_party_notices.py" --check
+
 echo "==> Building release binary (${APP_NAME} v${APP_VERSION}, commit=${GIT_SHORT}, state=${GIT_DIRTY}, channel=${BUILD_CHANNEL})"
 MANDROIPLAYER_BUILD_CHANNEL="$BUILD_CHANNEL" cargo build --release --locked --offline
 
@@ -48,6 +52,14 @@ if [ ! -f "$ROOT_DIR/LICENSE" ]; then
 fi
 cp "$ROOT_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE"
 HAS_BUNDLED_LICENSE="true"
+
+# Bundle third-party open-source inventory, verbatim license texts, embedded asset notices,
+# and Rust toolchain notices BEFORE ad-hoc codesign so the bundle seal covers all of them.
+if [ ! -f "$ROOT_DIR/third_party/inventory.json" ] || [ ! -f "$ROOT_DIR/third_party/THIRD_PARTY_NOTICES.md" ]; then
+  echo "ERROR: third_party notices missing under $ROOT_DIR/third_party" >&2
+  exit 1
+fi
+cp -R "$ROOT_DIR/third_party" "$APP_BUNDLE/Contents/Resources/third_party"
 
 # Generate clean vector-free programmatic .icns icon using Python + sips + iconutil (no binary assets in git)
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
@@ -156,8 +168,8 @@ DMG_SIZE_BYTES="$(stat -f%z "$DMG_PATH")"
 DMG_SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
 BIN_SHA256="$(shasum -a 256 "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" | awk '{print $1}')"
 
-python3 - "$MANIFEST_PATH" "$APP_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$BUILD_CHANNEL" "$DMG_SIZE_BYTES" "$DMG_SHA256" "$BIN_SHA256" "$HAS_BUNDLED_LICENSE" <<'PY'
-import json, sys, pathlib
+python3 - "$MANIFEST_PATH" "$APP_VERSION" "$GIT_SHA" "$GIT_DIRTY" "$BUILD_CHANNEL" "$DMG_SIZE_BYTES" "$DMG_SHA256" "$BIN_SHA256" "$HAS_BUNDLED_LICENSE" "$APP_BUNDLE/Contents/Resources/third_party" <<'PY'
+import hashlib, json, sys, pathlib
 
 (
     manifest_path,
@@ -169,7 +181,24 @@ import json, sys, pathlib
     dmg_sha256,
     bin_sha256,
     has_license,
+    tp_dir_arg,
 ) = sys.argv[1:]
+
+tp_dir = pathlib.Path(tp_dir_arg)
+tp_inv_path = tp_dir / "inventory.json"
+tp_notices_path = tp_dir / "THIRD_PARTY_NOTICES.md"
+tp_inv = json.loads(tp_inv_path.read_text(encoding="utf-8"))
+
+bundled_tp_files = {}
+for f in sorted(tp_dir.rglob("*")):
+    if f.is_file():
+        rel = f.relative_to(tp_dir).as_posix()
+        bundled_tp_files[rel] = hashlib.sha256(f.read_bytes()).hexdigest()
+
+tc_meta = tp_inv["rust_toolchain"]
+tc_notice_files = [tc_meta["copyright_library_file"]["bundled_path"]] + [
+    sl["bundled_path"] for sl in tc_meta["sysroot_license_files"]
+]
 
 manifest = {
     "app_name": "MandroiPlayer",
@@ -185,6 +214,23 @@ manifest = {
         "dmg_sha256": dmg_sha256,
         "executable_sha256": bin_sha256,
         "bundled_own_license": has_license == "true",
+        "bundled_third_party_notices": True,
+    },
+    "third_party": {
+        "bundle_dir": "Contents/Resources/third_party",
+        "inventory_path": "Contents/Resources/third_party/inventory.json",
+        "inventory_sha256": bundled_tp_files["inventory.json"],
+        "notices_path": "Contents/Resources/third_party/THIRD_PARTY_NOTICES.md",
+        "notices_sha256": bundled_tp_files["THIRD_PARTY_NOTICES.md"],
+        "cargo_lock_normal_deps_sha256": tp_inv["cargo_lock_normal_deps_sha256"],
+        "normal_dependencies_count": tp_inv["summary"]["normal_dependencies_count"],
+        "embedded_assets_count": tp_inv["summary"]["embedded_assets_count"],
+        "rust_toolchain_rlibs_count": tp_inv["summary"]["rust_toolchain_rlibs_count"],
+        "license_text_gaps_count": tp_inv["summary"]["license_text_gaps_count"],
+        "toolchain_notice_files": tc_notice_files,
+        "bundled_files_count": len(bundled_tp_files),
+        "bundled_files": bundled_tp_files,
+        "scope_note": "Covers MandroiPlayer launcher open-source dependencies, embedded assets, and Rust toolchain notices only; excludes external local Android SDK, Android system images, and Google Play Store / GMS.",
     },
     "signing_and_notarization": {
         "app_signature_status": "ad-hoc-signed",
@@ -205,12 +251,16 @@ manifest = {
         "public_github_release_blockers": [
             "No publicly licensed free offline bundle containing Google Play Store / Play Services (GMS) + ARM64 Android system image (P0 remains unpassed).",
             "Apple Developer ID signing for both .app and .dmg, plus Apple notarization and ticket stapling, are not performed on local development builds.",
+            "Upstream third-party license text gaps remain unresolved at locked commits (dispatch 0.2.0 lacks any upstream LICENSE file; newer objc2 commits ship LICENSE.md summary without standalone full MIT/Apache-2.0/Zlib texts).",
         ],
     },
 }
 
 pathlib.Path(manifest_path).write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 PY
+
+TP_FILES_COUNT="$(python3 -c 'import json, pathlib; m=json.loads(pathlib.Path("dist/build-manifest.json").read_text()); print(m["third_party"]["bundled_files_count"])')"
+TP_LOCK_FP="$(python3 -c 'import json, pathlib; m=json.loads(pathlib.Path("dist/build-manifest.json").read_text()); print(m["third_party"]["cargo_lock_normal_deps_sha256"])')"
 
 echo "==> Build complete"
 echo "APP_BUNDLE=dist/${APP_NAME}.app"
@@ -224,4 +274,5 @@ echo "DMG_SIZE_BYTES=${DMG_SIZE_BYTES}"
 echo "DMG_SHA256=${DMG_SHA256}"
 echo "BIN_SHA256=${BIN_SHA256}"
 echo "BUNDLED_LICENSE=${HAS_BUNDLED_LICENSE}"
+echo "THIRD_PARTY_NOTICES=Contents/Resources/third_party (files=${TP_FILES_COUNT}, lock_fingerprint=${TP_LOCK_FP})"
 echo "MANIFEST=dist/build-manifest.json"
