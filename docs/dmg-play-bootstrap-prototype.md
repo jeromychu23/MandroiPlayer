@@ -7,8 +7,8 @@
 ## 1. 本原型已實作與可本機驗證範圍
 
 1. **原生 `MandroiPlayer.app` 與單一 `MandroiPlayer.dmg` 建置管線（`scripts/build_dmg.sh`）**：
-   - 從原始碼離線編譯原生 macOS `arm64` 執行檔，打包 `Info.plist`（含版本號、來源 Git commit SHA、工作樹 clean/dirty 狀態與建置通道）、應用程式圖示、Ad-hoc 簽章與 `Applications` 捷徑為單一 `dist/MandroiPlayer.dmg`。
-   - 於本機 `dist/build-manifest.json` 寫入版本追溯資訊（`app_version`、`source_commit`、`git_dirty`、`dmg_size_bytes`、`dmg_sha256`、`executable_sha256`、依賴清單與本機／公開版差別），全數產物維持於 `.gitignore` 排除的 `dist/` 內，不提交至公開 repo。
+   - 從原始碼離線編譯原生 macOS `arm64` 執行檔，打包 `Info.plist`（含版本號、來源 Git commit SHA、工作樹 clean/dirty 狀態與建置通道）、應用程式圖示與 `Applications` 捷徑為單一 `dist/MandroiPlayer.dmg`。其中 `MandroiPlayer.app` 僅作 Ad-hoc 簽章（無 Apple Developer ID 憑證），`MandroiPlayer.dmg` 維持未簽章（unsigned），整體未經 Apple 公證（not notarized）亦未 staple ticket。
+   - 於本機 `dist/build-manifest.json` 寫入版本追溯與簽章公證實況（`app_version`、`source_commit`、`git_dirty`、`dmg_size_bytes`、`dmg_sha256`、`executable_sha256`、`signing_and_notarization`、依賴清單與本機／公開版差別），全數產物維持於 `.gitignore` 排除的 `dist/` 內，不提交至公開 repo。
 2. **Finder 極簡環境冷啟動（`src/runtime.rs`）**：
    - 不依賴互動式 shell `PATH`（例如 zsh / Homebrew profile）。
    - 依序探測：(a) `MandroiPlayer.app/Contents/Resources/runtime`（預留給未來合法內建 runtime）、(b) `MANDROIPLAYER_SDK_ROOT` / `ANDROID_HOME` / `ANDROID_SDK_ROOT`、(c) 標準 `$HOME/Library/Android/sdk` 與 `$HOME/Android/Sdk`。
@@ -54,5 +54,5 @@
 - **已驗證（本機開發原型）**：單一 DMG 封裝與掛載、Finder 極簡 `PATH` 冷啟動探測、隔離裝置首次建立與重開、安全目標辨識與多裝置隔離、真實開機／HOME／Google Play 商店與服務就緒檢查、開啟 Play 商店前景驗證、安全關機與異常殘留復原。
 - **未通過／阻塞（非 P0 放行，不可現在發布 GitHub Release）**：
   1. 全新乾淨 Mac 零依賴（免預裝 SDK）直接啟動含 Google Play 之合法 runtime 仍受限於 Google Play / GMS 與系統映像授權，**尚未解決**。
-  2. 公開發佈所需的 Apple Developer ID 正式程式碼簽章與 Notarization 尚未執行（目前為本機 Ad-hoc 簽章）。
+  2. 公開發佈所需的 Apple Developer ID 正式程式碼簽章與 Notarization 尚未執行（目前 `MandroiPlayer.app` 僅 Ad-hoc 簽章、`MandroiPlayer.dmg` 未簽章、整體未公證亦未 staple ticket）。
   3. 乾淨實體 Mac 離線安裝與完整商店登入安裝遊戲流程仍待上述授權條件解決後方可進入。

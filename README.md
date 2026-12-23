@@ -9,7 +9,7 @@
 | **單一 DMG 封裝** | 可從原始碼重建原生 `MandroiPlayer.app` 與單一 `MandroiPlayer.dmg`（輸出至本機 `dist/`，不提交入版控）。 | 須通過全部階段驗收後再由專案負責人正式發佈，並具備 Apple Developer ID 簽章與公證。 |
 | **Runtime 來源** | 以 Finder 安全路徑探測（不依賴 shell `PATH`）使用**本機開發環境 Android SDK**，不將受限 SDK / 系統映像 / GMS 打包進 `.dmg`。 | 須先解決全新 Mac 自動取得合法且可免費日常使用之 Android + Google Play (GMS) runtime 的授權阻塞（詳見 [docs/dmg-play-bootstrap-prototype.md](docs/dmg-play-bootstrap-prototype.md)）。 |
 | **隔離裝置安全** | 強制使用專屬隔離 `ANDROID_AVD_HOME` 與 `mandroiplayer-isolated-*` 前綴，絕不讀寫或控制使用者既有的 `~/.android/avd` 或其他模擬器／實體機。 | 同左，並延伸至乾淨實體 Mac 端對端驗證。 |
-| **簽章與公證** | Ad-hoc 簽章（`codesign --sign -`），僅供本機開發驗證。 | 需正式簽章與 Gatekeeper 公證流程。 |
+| **簽章與公證** | `MandroiPlayer.app` 僅採 Ad-hoc 簽章（`codesign --sign -`，無 Apple Developer ID 憑證、未通過 Gatekeeper `spctl`）；`MandroiPlayer.dmg` **未簽章（unsigned）**；整體**未公證（not notarized）亦未 staple ticket**，僅供本機開發驗證。 | 需以 Apple Developer ID 簽章 `.app` 與 `.dmg`，並完成 Apple Notarization 與 ticket stapling。 |
 
 ## 2. 本機開發驗證前置需求
 

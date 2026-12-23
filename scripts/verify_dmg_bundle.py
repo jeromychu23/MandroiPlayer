@@ -72,6 +72,202 @@ def sha256_file(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
+def inspect_app_signature_status(app_path: pathlib.Path) -> tuple[str, str]:
+    """Inspects actual `.app` code signature via `codesign -dvv`.
+
+    Returns `(status, detail)` where status is one of:
+    `"ad-hoc-signed"`, `"developer-id-signed"`, `"signed-other"`, `"unsigned"`, or `"error"`.
+    """
+    res = subprocess.run(
+        ["codesign", "-dvv", str(app_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    combined = "\n".join(part for part in (res.stdout, res.stderr) if part).strip()
+    if res.returncode != 0:
+        if "code object is not signed at all" in combined.lower():
+            return "unsigned", combined
+        return "error", combined
+    lines = [l.strip() for l in combined.splitlines()]
+    authorities = [l for l in lines if l.startswith("Authority=")]
+    if any("Signature=adhoc" == l for l in lines) and not authorities:
+        return "ad-hoc-signed", combined
+    if any("Developer ID Application" in a for a in authorities):
+        return "developer-id-signed", combined
+    return "signed-other", combined
+
+
+def inspect_dmg_signature_status(dmg_path: pathlib.Path) -> tuple[str, str]:
+    """Inspects actual `.dmg` code signature via `codesign -dvv`.
+
+    Returns `(status, detail)` where status is one of:
+    `"unsigned"`, `"ad-hoc-signed"`, `"developer-id-signed"`, `"signed-other"`, or `"error"`.
+    """
+    res = subprocess.run(
+        ["codesign", "-dvv", str(dmg_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    combined = "\n".join(part for part in (res.stdout, res.stderr) if part).strip()
+    if res.returncode != 0:
+        if "code object is not signed at all" in combined.lower():
+            return "unsigned", combined
+        return "error", combined
+    lines = [l.strip() for l in combined.splitlines()]
+    authorities = [l for l in lines if l.startswith("Authority=")]
+    if any("Signature=adhoc" == l for l in lines) and not authorities:
+        return "ad-hoc-signed", combined
+    if any("Developer ID" in a for a in authorities):
+        return "developer-id-signed", combined
+    return "signed-other", combined
+
+
+FALSE_SIGNING_PROSE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(r"(?i)\b(?<!not\s)(?<!un)(?<!no\s)developer\s+id\s+signed\b"),
+        "affirmatively claims Developer ID signing",
+    ),
+    (
+        re.compile(r"(?i)(?<!not\s)(?<!un)(?<!no\s)\bnotarized\b"),
+        "affirmatively claims notarization without negation",
+    ),
+    (
+        re.compile(r"(?i)(?<!not\s)(?<!un)(?<!no\s)\bstapled\b"),
+        "affirmatively claims ticket stapling without negation",
+    ),
+    (
+        re.compile(r"(?i)\bdmg\b[^.\n;]{0,40}\b(?<!un)(?<!not\s)signed\b"),
+        "affirmatively claims DMG is signed",
+    ),
+    (
+        re.compile(r"(?i)\bsigned\b[^.\n;]{0,30}\.app\s*/\s*\.dmg\b"),
+        "conflates .app and .dmg signing status together",
+    ),
+]
+
+
+def validate_signing_and_notarization_claims(
+    manifest: dict[str, object],
+    app_path: pathlib.Path,
+    dmg_path: pathlib.Path,
+    build_channel: str,
+) -> list[str]:
+    """Phase 1 validation ensuring manifest signing/notarization metadata & prose match actual files."""
+    errors: list[str] = []
+
+    sig_meta = manifest.get("signing_and_notarization")
+    if not isinstance(sig_meta, dict) or len(sig_meta) == 0:
+        errors.append("manifest missing required object 'signing_and_notarization'")
+        sig_meta = {}
+
+    required_sig_fields = (
+        "app_signature_status",
+        "app_signature_detail",
+        "dmg_signature_status",
+        "dmg_signature_detail",
+        "notarization_status",
+        "notarization_detail",
+    )
+    for key in required_sig_fields:
+        val = sig_meta.get(key)
+        if key not in sig_meta:
+            errors.append(f"manifest field 'signing_and_notarization.{key}' is missing")
+        elif not isinstance(val, str) or not val.strip():
+            errors.append(
+                f"manifest field 'signing_and_notarization.{key}' must be a non-empty string, got {val!r}"
+            )
+
+    diff_obj = manifest.get("local_dev_vs_public_release_difference")
+    if not isinstance(diff_obj, dict):
+        errors.append("manifest missing required object 'local_dev_vs_public_release_difference'")
+        proto_text = ""
+    else:
+        raw_proto = diff_obj.get("local_dev_prototype")
+        if not isinstance(raw_proto, str) or not raw_proto.strip():
+            errors.append(
+                "manifest field 'local_dev_vs_public_release_difference.local_dev_prototype' must be a non-empty string"
+            )
+            proto_text = ""
+        else:
+            proto_text = raw_proto
+
+    if build_channel == "local-dev-prototype":
+        app_status = sig_meta.get("app_signature_status")
+        dmg_status = sig_meta.get("dmg_signature_status")
+        notar_status = sig_meta.get("notarization_status")
+
+        if isinstance(app_status, str) and app_status != "ad-hoc-signed":
+            errors.append(
+                f"manifest field 'signing_and_notarization.app_signature_status' mismatch for local-dev-prototype: "
+                f"expected 'ad-hoc-signed', got {app_status!r}"
+            )
+        if isinstance(dmg_status, str) and dmg_status != "unsigned":
+            errors.append(
+                f"manifest field 'signing_and_notarization.dmg_signature_status' mismatch for local-dev-prototype: "
+                f"expected 'unsigned', got {dmg_status!r}"
+            )
+        if isinstance(notar_status, str) and notar_status != "not-notarized":
+            errors.append(
+                f"manifest field 'signing_and_notarization.notarization_status' mismatch for local-dev-prototype: "
+                f"expected 'not-notarized', got {notar_status!r}"
+            )
+
+        # Verify actual mounted .app and actual .dmg signature states match manifest!
+        if app_path.is_dir():
+            actual_app_sig, app_sig_detail = inspect_app_signature_status(app_path)
+            if actual_app_sig != "ad-hoc-signed":
+                errors.append(
+                    f"actual mounted .app signature mismatch: expected 'ad-hoc-signed', got {actual_app_sig!r} ({app_sig_detail})"
+                )
+        if dmg_path.is_file():
+            actual_dmg_sig, dmg_sig_detail = inspect_dmg_signature_status(dmg_path)
+            if actual_dmg_sig != "unsigned":
+                errors.append(
+                    f"actual .dmg signature mismatch: manifest claims 'unsigned' but actual DMG is {actual_dmg_sig!r} ({dmg_sig_detail})"
+                )
+
+        # Scan prose fields for any false signing/notarization claims (including local_dev_prototype!)
+        prose_targets = [
+            ("local_dev_vs_public_release_difference.local_dev_prototype", proto_text),
+            ("signing_and_notarization.app_signature_detail", str(sig_meta.get("app_signature_detail", ""))),
+            ("signing_and_notarization.dmg_signature_detail", str(sig_meta.get("dmg_signature_detail", ""))),
+            ("signing_and_notarization.notarization_detail", str(sig_meta.get("notarization_detail", ""))),
+        ]
+        for field_label, text in prose_targets:
+            if not text:
+                continue
+            for pat, reason in FALSE_SIGNING_PROSE_PATTERNS:
+                if pat.search(text):
+                    errors.append(
+                        f"manifest field '{field_label}' contains false signing/notarization claim ({reason}): {text!r}"
+                    )
+
+        # Require local_dev_prototype prose to honestly state all three facts
+        if proto_text:
+            low = proto_text.lower()
+            if "ad-hoc" not in low:
+                errors.append(
+                    "manifest field 'local_dev_vs_public_release_difference.local_dev_prototype' must honestly state .app is ad-hoc signed"
+                )
+            if "unsigned" not in low and "未簽章" not in proto_text:
+                errors.append(
+                    "manifest field 'local_dev_vs_public_release_difference.local_dev_prototype' must honestly state .dmg is unsigned"
+                )
+            if (
+                "not notarized" not in low
+                and "neither artifact is notarized" not in low
+                and "unnotarized" not in low
+                and "未公證" not in proto_text
+            ):
+                errors.append(
+                    "manifest field 'local_dev_vs_public_release_difference.local_dev_prototype' must honestly state artifacts are not notarized"
+                )
+
+    return errors
+
+
 def verify_dmg_integrity(dmg_path: pathlib.Path) -> list[str]:
     if not dmg_path.is_file():
         return [f"DMG file missing: {dmg_path}"]
@@ -382,11 +578,25 @@ def verify_static_phase(
         if not isinstance(own_lic, str) or "MIT" not in own_lic:
             errors.append("manifest field 'own_source_license' missing MIT scope notice")
 
+    # Validate honest signing & notarization records against actual mounted .app and .dmg files
+    errors.extend(
+        validate_signing_and_notarization_claims(
+            manifest=manifest,
+            app_path=app_path,
+            dmg_path=dmg_path,
+            build_channel=man_channel,
+        )
+    )
+
+    sig_meta = manifest.get("signing_and_notarization") if isinstance(manifest.get("signing_and_notarization"), dict) else {}
     parsed_meta = {
         "app_version": man_ver,
         "source_commit": man_commit,
         "git_dirty": man_dirty,
         "build_channel": man_channel,
+        "app_signature_status": str(sig_meta.get("app_signature_status", "")),
+        "dmg_signature_status": str(sig_meta.get("dmg_signature_status", "")),
+        "notarization_status": str(sig_meta.get("notarization_status", "")),
     }
     return parsed_meta, errors
 
@@ -802,6 +1012,11 @@ def verify_bundle_end_to_end(
                 return ["Phase 1 did not produce complete verified metadata; refusing Phase 2 execution"]
             return phase1_errs
 
+        if summary_out is not None:
+            for k in ("app_signature_status", "dmg_signature_status", "notarization_status"):
+                if expected_meta.get(k):
+                    summary_out[k] = expected_meta[k]
+
         return verify_runtime_execution_phase(
             resolved_mp,
             expected_meta,
@@ -963,11 +1178,27 @@ exit 0
                 "executable_sha256": sha256_file(self.exe_path),
                 "bundled_own_license": True,
             },
+            "signing_and_notarization": {
+                "app_signature_status": "ad-hoc-signed",
+                "app_signature_detail": "MandroiPlayer.app is ad-hoc signed only (no Developer ID certificate; does not pass Gatekeeper spctl).",
+                "dmg_signature_status": "unsigned",
+                "dmg_signature_detail": "MandroiPlayer.dmg is unsigned (code object is not signed at all).",
+                "notarization_status": "not-notarized",
+                "notarization_detail": "Local development pipeline does not submit for Apple notarization and does not staple a ticket.",
+            },
             "local_dev_dependencies": [],
+            "local_dev_vs_public_release_difference": {
+                "local_dev_prototype": "MandroiPlayer.app is ad-hoc signed only (no Developer ID); MandroiPlayer.dmg is unsigned; both artifacts are not notarized and not stapled.",
+                "public_github_release_blockers": [
+                    "P0 remains unpassed.",
+                ],
+            },
         }
         for k, v in overrides.items():
             if k in data["artifacts"]:
                 data["artifacts"][k] = v
+            elif k in data["signing_and_notarization"]:
+                data["signing_and_notarization"][k] = v
             else:
                 data[k] = v
         self.manifest_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -1159,6 +1390,65 @@ exit 0
         bad3["artifacts"]["dmg_size_bytes"] = True
         errs3 = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad3))
         self.assertTrue(any("dmg_size_bytes" in e for e in errs3), errs3)
+
+    # --- Signing & Notarization Honesty Negative Tests (ZERO binary execution!) ---
+
+    def test_negative_missing_signing_and_notarization_fields_zero_exec(self) -> None:
+        bad = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        del bad["signing_and_notarization"]
+        errs = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad))
+        self.assertTrue(any("signing_and_notarization" in e for e in errs), errs)
+
+    def test_negative_false_dmg_signed_claim_zero_exec(self) -> None:
+        self._write_manifest(dmg_signature_status="ad-hoc-signed")
+        with self._mock_provenance_ok():
+            errs = verify_bundle_end_to_end(
+                self.dmg_path, self.manifest_path, self.mount_dir, self.repo_license,
+                self.COMMIT_VALID, True, verify_dmg_cmd=False, verify_cargo_meta=False,
+            )
+        self.assertTrue(any("dmg_signature_status" in e for e in errs), errs)
+        self.assertFalse(self.canary_file.exists(), "binary must NEVER run when DMG signing claim is false")
+
+    def test_negative_false_developer_id_app_signature_claim_zero_exec(self) -> None:
+        self._write_manifest(app_signature_status="developer-id-signed")
+        with self._mock_provenance_ok():
+            errs = verify_bundle_end_to_end(
+                self.dmg_path, self.manifest_path, self.mount_dir, self.repo_license,
+                self.COMMIT_VALID, True, verify_dmg_cmd=False, verify_cargo_meta=False,
+            )
+        self.assertTrue(any("app_signature_status" in e for e in errs), errs)
+        self.assertFalse(self.canary_file.exists(), "binary must NEVER run when app Developer ID claim is false")
+
+    def test_negative_false_notarized_claim_zero_exec(self) -> None:
+        self._write_manifest(notarization_status="notarized")
+        with self._mock_provenance_ok():
+            errs = verify_bundle_end_to_end(
+                self.dmg_path, self.manifest_path, self.mount_dir, self.repo_license,
+                self.COMMIT_VALID, True, verify_dmg_cmd=False, verify_cargo_meta=False,
+            )
+        self.assertTrue(any("notarization_status" in e for e in errs), errs)
+        self.assertFalse(self.canary_file.exists(), "binary must NEVER run when notarization claim is false")
+
+    def test_negative_tampered_local_dev_prototype_signed_notarized_prose_zero_exec(self) -> None:
+        bad = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        bad["local_dev_vs_public_release_difference"]["local_dev_prototype"] = (
+            "DMG is Developer ID signed and notarized."
+        )
+        errs = self._assert_invalid_manifest_rejected_without_exec(json.dumps(bad))
+        self.assertTrue(any("local_dev_prototype" in e for e in errs), errs)
+
+    def test_negative_actual_dmg_signature_mismatch_zero_exec(self) -> None:
+        with (
+            self._mock_provenance_ok(),
+            mock.patch(f"{__name__}.verify_dmg_integrity", return_value=[]),
+            mock.patch(f"{__name__}.inspect_dmg_signature_status", return_value=("developer-id-signed", "mock")),
+        ):
+            errs = verify_bundle_end_to_end(
+                self.dmg_path, self.manifest_path, self.mount_dir, self.repo_license,
+                self.COMMIT_VALID, True, verify_dmg_cmd=True, verify_cargo_meta=False,
+            )
+        self.assertTrue(any("actual .dmg signature mismatch" in e for e in errs), errs)
+        self.assertFalse(self.canary_file.exists(), "binary must NEVER run when actual DMG signature mismatches manifest")
 
     # --- Strict `--probe-runtime` Contract Negative & Dual Positive Tests ---
 
@@ -1425,6 +1715,9 @@ def main(argv: list[str]) -> int:
         f"(size={args.dmg.stat().st_size} bytes, sha256={sha256_file(args.dmg)}, "
         f"expected_commit={expected_commit}, require_license={args.require_license}, "
         f"missing_runtime_gui={args.check_missing_runtime_gui}, "
+        f"app_signature={probe_summary.get('app_signature_status', 'unknown')}, "
+        f"dmg_signature={probe_summary.get('dmg_signature_status', 'unknown')}, "
+        f"notarization={probe_summary.get('notarization_status', 'unknown')}, "
         f"runtime_origin={probe_summary.get('runtime_origin', 'unknown')}, "
         f"runtime_status={probe_summary.get('bootable_status', 'unknown')}, "
         f"has_adb={probe_summary.get('has_adb', 'unknown')}, "

@@ -186,6 +186,14 @@ manifest = {
         "executable_sha256": bin_sha256,
         "bundled_own_license": has_license == "true",
     },
+    "signing_and_notarization": {
+        "app_signature_status": "ad-hoc-signed",
+        "app_signature_detail": "MandroiPlayer.app is ad-hoc signed only (codesign --force --deep --sign -; no Apple Developer ID certificate; does not pass Gatekeeper spctl).",
+        "dmg_signature_status": "unsigned",
+        "dmg_signature_detail": "MandroiPlayer.dmg is unsigned (code object is not signed at all).",
+        "notarization_status": "not-notarized",
+        "notarization_detail": "Local development pipeline does not submit for Apple notarization and does not staple a notarization ticket.",
+    },
     "local_dev_dependencies": [
         "macOS Apple Silicon (arm64) with Hypervisor.framework",
         "Android SDK platform-tools (adb) - local dev environment only, not bundled",
@@ -193,10 +201,10 @@ manifest = {
         "Android ARM64 Google Play system image (google_apis_playstore;arm64-v8a) - local dev environment only, not bundled",
     ],
     "local_dev_vs_public_release_difference": {
-        "local_dev_prototype": "Ad-hoc signed native .app/.dmg; discovers local developer Android SDK without relying on shell PATH; runs dedicated isolated AVD for local end-to-end verification.",
+        "local_dev_prototype": "MandroiPlayer.app is ad-hoc signed only (no Developer ID); MandroiPlayer.dmg is unsigned; both artifacts are not notarized and not stapled. Discovers local developer Android SDK without relying on shell PATH; runs dedicated isolated AVD for local end-to-end verification.",
         "public_github_release_blockers": [
             "No publicly licensed free offline bundle containing Google Play Store / Play Services (GMS) + ARM64 Android system image (P0 remains unpassed).",
-            "Apple Developer ID signing and notarization are not performed on local ad-hoc dev builds.",
+            "Apple Developer ID signing for both .app and .dmg, plus Apple notarization and ticket stapling, are not performed on local development builds.",
         ],
     },
 }
@@ -209,6 +217,9 @@ echo "APP_BUNDLE=dist/${APP_NAME}.app"
 echo "DMG_FILE=dist/${APP_NAME}.dmg"
 echo "APP_VERSION=${APP_VERSION}"
 echo "SOURCE_COMMIT=${GIT_SHA} (${GIT_DIRTY})"
+echo "APP_SIGNATURE=ad-hoc-signed (no Developer ID; not Gatekeeper spctl verified)"
+echo "DMG_SIGNATURE=unsigned"
+echo "NOTARIZATION=not-notarized (no stapled ticket)"
 echo "DMG_SIZE_BYTES=${DMG_SIZE_BYTES}"
 echo "DMG_SHA256=${DMG_SHA256}"
 echo "BIN_SHA256=${BIN_SHA256}"
